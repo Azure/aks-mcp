@@ -1,0 +1,55 @@
+package core
+
+import "github.com/google/jsonschema-go/jsonschema"
+
+// Contract enums are enforced by the protocol and independently checked by
+// domain handlers. A caller cannot turn a resource kind into an API path.
+func operationSchema(s *jsonschema.Schema, name string) {
+	enums := map[string][]string{
+		"metric_target": {"cluster", "nodepool_vmss"},
+		"aggregations":  {"Average", "Minimum", "Maximum", "Total", "Count"},
+		"interval":      {"PT1M", "PT5M", "PT15M", "PT30M", "PT1H"},
+		"health_status": {"Available", "Unavailable", "Degraded", "Unknown"},
+		"impact":        {"High", "Medium", "Low"},
+		"level":         {"info", "warning", "error"},
+		"template":      {"requests", "dependencies", "exceptions", "traces"},
+		"event_type":    {"Normal", "Warning"},
+		"resource":      {"pod", "node"},
+		"resource_type": {"all", "vnet", "subnet", "nsg", "route_table", "load_balancer", "private_endpoint"},
+		"kind":          {"pod", "deployment", "statefulset", "daemonset", "replicaset", "job", "cronjob", "service", "endpointslice", "ingress", "node", "namespace", "persistentvolume", "persistentvolumeclaim"},
+	}
+	switch name {
+	case "aks_advisor_recommendations_list", "aks_advisor_report_get":
+		enums["category"] = []string{"Cost", "HighAvailability", "Performance", "Security"}
+	case "aks_detectors_list", "aks_detector_category_report_get":
+		enums["category"] = []string{"Best Practices", "Cluster and Control Plane Availability and Performance", "Connectivity Issues", "Create/Upgrade/Delete and Scale", "Deprecations", "Identity and Security", "Node Health", "Storage"}
+	case "aks_control_plane_logs_get":
+		enums["category"] = []string{"kube-apiserver", "kube-audit", "kube-audit-admin", "kube-controller-manager", "kube-scheduler", "cluster-autoscaler", "cloud-controller-manager", "guard", "csi-azuredisk-controller", "csi-azurefile-controller", "csi-snapshot-controller", "fleet-member-agent", "fleet-member-net-controller-manager", "fleet-mcs-controller-manager"}
+	}
+	var walk func(*jsonschema.Schema)
+	walk = func(s *jsonschema.Schema) {
+		if s == nil {
+			return
+		}
+		for field, p := range s.Properties {
+			if values, ok := enums[field]; ok {
+				dest := p
+				if p.Type == "array" {
+					dest = p.Items
+				}
+				if dest != nil {
+					dest.Enum = []any{}
+					for _, v := range values {
+						dest.Enum = append(dest.Enum, v)
+					}
+				}
+			}
+			walk(p)
+		}
+		for _, d := range s.Defs {
+			walk(d)
+		}
+		walk(s.Items)
+	}
+	walk(s)
+}

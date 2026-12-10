@@ -18,7 +18,6 @@ main: ./cmd/aks-mcp
 # (Optional) Go build tags.
 flags:
   - -trimpath
-  - -tags=withoutebpf # need by inspektor-gadget
 
 # (Optional) ldflags for version injection
 ldflags:

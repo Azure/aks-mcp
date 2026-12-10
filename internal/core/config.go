@@ -1,0 +1,166 @@
+// Package core defines immutable targets and the shared diagnostic contract.
+package core
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
+)
+
+type ClusterTarget struct {
+	ResourceID         string   `json:"resource_id"`
+	KubeContext        string   `json:"kube_context,omitempty"`
+	Namespaces         []string `json:"namespaces,omitempty"`
+	DefaultNamespace   string   `json:"default_namespace,omitempty"`
+	AllowClusterScoped bool     `json:"allow_cluster_scoped,omitempty"`
+	SubscriptionID     string   `json:"-"`
+	ResourceGroup      string   `json:"-"`
+	Name               string   `json:"-"`
+}
+type FleetTarget struct {
+	ResourceID         string `json:"resource_id"`
+	KubeContext        string `json:"kube_context,omitempty"`
+	AllowClusterScoped bool   `json:"allow_cluster_scoped,omitempty"`
+	SubscriptionID     string `json:"-"`
+	ResourceGroup      string `json:"-"`
+	Name               string `json:"-"`
+}
+type ApplicationTarget struct {
+	ResourceID string   `json:"resource_id"`
+	Cluster    string   `json:"cluster"`
+	Roles      []string `json:"roles"`
+}
+type Settings struct {
+	Toolsets       []string                     `json:"toolsets,omitempty"`
+	Kubeconfig     string                       `json:"kubeconfig,omitempty"`
+	Subscriptions  map[string]string            `json:"subscriptions,omitempty"`
+	Clusters       map[string]ClusterTarget     `json:"clusters,omitempty"`
+	Fleets         map[string]FleetTarget       `json:"fleets,omitempty"`
+	Applications   map[string]ApplicationTarget `json:"applications,omitempty"`
+	TimeoutSeconds int                          `json:"timeout_seconds,omitempty"`
+}
+
+var aliasPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
+
+func LoadSettings(path string) (Settings, error) {
+	var c Settings
+	if path != "" {
+		f, e := os.Open(path)
+		if e != nil {
+			return c, e
+		}
+		defer func() { _ = f.Close() }()
+		d := json.NewDecoder(io.LimitReader(f, 1<<20))
+		d.DisallowUnknownFields()
+		if e = d.Decode(&c); e != nil {
+			return c, fmt.Errorf("invalid configuration: %w", e)
+		}
+		var extra any
+		if e = d.Decode(&extra); e != io.EOF {
+			return c, fmt.Errorf("configuration must contain one JSON object")
+		}
+	}
+	return c, c.Normalize()
+}
+func (c *Settings) Normalize() error {
+	if len(c.Toolsets) == 0 {
+		c.Toolsets = []string{"aks", "kubernetes", "monitor"}
+	}
+	for _, s := range c.Toolsets {
+		if !slices.Contains([]string{"aks", "kubernetes", "monitor", "advisor", "detectors", "fleet"}, s) {
+			return fmt.Errorf("unknown toolset %q", s)
+		}
+	}
+	if c.TimeoutSeconds == 0 {
+		c.TimeoutSeconds = 60
+	}
+	if c.TimeoutSeconds < 1 || c.TimeoutSeconds > 60 {
+		return fmt.Errorf("timeout_seconds must be 1..60")
+	}
+	for a, id := range c.Subscriptions {
+		if !aliasPattern.MatchString(a) || id == "" || strings.ContainsAny(id, "/\\?# \t\r\n") {
+			return fmt.Errorf("invalid subscription binding %q", a)
+		}
+	}
+	for a, t := range c.Clusters {
+		if !aliasPattern.MatchString(a) {
+			return fmt.Errorf("invalid cluster alias %q", a)
+		}
+		id, e := parseID(t.ResourceID, "Microsoft.ContainerService/managedClusters")
+		if e != nil {
+			return fmt.Errorf("cluster %s: %w", a, e)
+		}
+		t.SubscriptionID = id.SubscriptionID
+		t.ResourceGroup = id.ResourceGroupName
+		t.Name = id.Name
+		if t.DefaultNamespace == "" {
+			t.DefaultNamespace = "default"
+		}
+		if len(t.Namespaces) == 0 {
+			t.Namespaces = []string{t.DefaultNamespace}
+		}
+		for _, n := range t.Namespaces {
+			if !namespacePattern.MatchString(n) {
+				return fmt.Errorf("invalid namespace in cluster %q", a)
+			}
+		}
+		if !slices.Contains(t.Namespaces, t.DefaultNamespace) {
+			return fmt.Errorf("default namespace outside allowed scope for %q", a)
+		}
+		c.Clusters[a] = t
+	}
+	for a, t := range c.Fleets {
+		if !aliasPattern.MatchString(a) {
+			return fmt.Errorf("invalid fleet alias %q", a)
+		}
+		id, e := parseID(t.ResourceID, "Microsoft.ContainerService/fleets")
+		if e != nil {
+			return fmt.Errorf("fleet %s: %w", a, e)
+		}
+		t.SubscriptionID = id.SubscriptionID
+		t.ResourceGroup = id.ResourceGroupName
+		t.Name = id.Name
+		c.Fleets[a] = t
+	}
+	for a, t := range c.Applications {
+		if !aliasPattern.MatchString(a) {
+			return fmt.Errorf("invalid application alias %q", a)
+		}
+		if _, ok := c.Clusters[t.Cluster]; !ok {
+			return fmt.Errorf("application %s references unknown cluster", a)
+		}
+		if _, e := parseID(t.ResourceID, "Microsoft.Insights/components"); e != nil {
+			return fmt.Errorf("application %s: %w", a, e)
+		}
+		for _, role := range t.Roles {
+			if role == "" || len(role) > 256 || strings.ContainsAny(role, "\r\n\x00") {
+				return fmt.Errorf("invalid application role for %s", a)
+			}
+		}
+		if len(t.Roles) == 0 || len(t.Roles) > 16 {
+			return fmt.Errorf("application %s needs 1..16 permitted roles", a)
+		}
+	}
+	return nil
+}
+func parseID(s, want string) (*arm.ResourceID, error) {
+	if strings.ContainsAny(s, "?#\\\r\n") || strings.Contains(s, "..") || strings.Contains(s, "%") {
+		return nil, fmt.Errorf("invalid resource ID")
+	}
+	id, e := arm.ParseResourceID(s)
+	if e != nil || id == nil {
+		return nil, fmt.Errorf("invalid resource ID")
+	}
+	if !strings.EqualFold(id.ResourceType.String(), want) || id.SubscriptionID == "" || id.ResourceGroupName == "" || len(strings.Split(strings.Trim(s, "/"), "/")) != 8 {
+		return nil, fmt.Errorf("expected %s resource ID", want)
+	}
+	return id, nil
+}
+
+var namespacePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
