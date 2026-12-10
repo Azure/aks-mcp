@@ -2,7 +2,6 @@ package azureops
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 
 	"github.com/Azure/aks-mcp/internal/core"
@@ -11,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	kubejson "k8s.io/apimachinery/pkg/util/json"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/dynamic"
 )
@@ -31,7 +31,7 @@ func (m management) registerPlacementMutations(s *mcp.Server) error {
 				return core.MutationPlan{}, e
 			}
 			var object unstructured.Unstructured
-			if json.Unmarshal(profile.Spec, &object) != nil || object.Object == nil {
+			if kubejson.Unmarshal(profile.Spec, &object.Object) != nil || object.Object == nil {
 				return core.MutationPlan{}, core.Invalid("invalid placement profile")
 			}
 			if _, ok := object.Object["spec"].(map[string]any); !ok {

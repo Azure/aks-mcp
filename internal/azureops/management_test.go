@@ -210,14 +210,17 @@ func TestEveryARMManagementActionUsesFixedPathAndVerb(t *testing.T) {
 }
 
 func TestARMLROPollingAndUnknownDispatch(t *testing.T) {
-	for _, kind := range []string{"async", "location", "missing", "invalid", "active200"} {
+	for _, kind := range []string{"async", "signed", "location", "missing", "invalid", "active200"} {
 		t.Run(kind, func(t *testing.T) {
 			var writes, polls atomic.Int32
 			p := armTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				if strings.Contains(r.URL.Path, "operationStatuses") {
 					polls.Add(1)
-					if kind == "async" {
+					if kind == "signed" && (r.URL.Query().Get("c") != "opaque+context" || r.URL.Query().Get("h") != "private-sentinel") {
+						t.Error("signed query was not preserved")
+					}
+					if kind == "async" || kind == "signed" {
 						_, _ = fmt.Fprint(w, `{"status":"Succeeded"}`)
 					} else {
 						w.WriteHeader(204)
@@ -235,6 +238,8 @@ func TestARMLROPollingAndUnknownDispatch(t *testing.T) {
 				}
 				reference := "https://management.azure.com/subscriptions/s/providers/Microsoft.ContainerService/locations/eastus/operationStatuses/abc?api-version=2024-10-01"
 				switch kind {
+				case "signed":
+					w.Header().Set("Azure-AsyncOperation", reference+"&t=timestamp&c=opaque%2Bcontext&s=signature&h=private-sentinel")
 				case "async":
 					w.Header().Set("Azure-AsyncOperation", reference)
 				case "location":
@@ -258,7 +263,7 @@ func TestARMLROPollingAndUnknownDispatch(t *testing.T) {
 			}
 			requireStatus(t, r, data, "running")
 			wire, _ := json.Marshal(r)
-			if strings.Contains(string(wire), "operationStatuses") || strings.Contains(string(wire), "management.azure.com") {
+			if strings.Contains(string(wire), "operationStatuses") || strings.Contains(string(wire), "management.azure.com") || strings.Contains(string(wire), "private-sentinel") {
 				t.Fatal("poll reference leaked")
 			}
 			r, data = managementCall(t, cs, "aks_inspect", map[string]any{"action": "operation_status", "cluster": "c", "operation_id": data.OperationID})
@@ -296,6 +301,11 @@ func TestARMExistingCreateAndPermissionsFailBeforeWrite(t *testing.T) {
 }
 
 func TestPlacementCreateDeleteUseHubAndPreconditions(t *testing.T) {
+	for _, omit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("omit_identity_%v", omit), func(t *testing.T) { testPlacementCreateDelete(t, omit) })
+	}
+}
+func testPlacementCreateDelete(t *testing.T, omit bool) {
 	var writes atomic.Int32
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -332,6 +342,17 @@ func TestPlacementCreateDeleteUseHubAndPreconditions(t *testing.T) {
 	}))
 	defer api.Close()
 	cfg := managementSettings(t)
+	if omit {
+		profile := cfg.Profiles["placement"]
+		var body map[string]any
+		if err := json.Unmarshal(profile.Spec, &body); err != nil {
+			t.Fatal(err)
+		}
+		delete(body, "apiVersion")
+		delete(body, "kind")
+		profile.Spec, _ = json.Marshal(body)
+		cfg.Profiles["placement"] = profile
+	}
 	p := NewARMProvider(cfg.Clusters, cfg.Fleets, nil, testCredential{})
 	client, e := dynamic.NewForConfig(&rest.Config{Host: api.URL, WrapTransport: func(base http.RoundTripper) http.RoundTripper { return core.BudgetTransport{Base: base} }})
 	if e != nil {
@@ -397,7 +418,7 @@ func TestPollReferenceScopeAndTerminalSemantics(t *testing.T) {
 	response := `{"status":"Failed","error":{"code":"sensitive-code","message":"secret"}}`
 	p := armTestProvider(t, func(w http.ResponseWriter, r *http.Request) { calls.Add(1); _, _ = fmt.Fprint(w, response) })
 	goodURL := "https://management.azure.com/subscriptions/s/providers/Microsoft.ContainerService/locations/eastus/operationStatuses/abc?api-version=2024-10-01"
-	for _, bad := range []string{strings.Replace(goodURL, "https:", "http:", 1), strings.Replace(goodURL, "management.azure.com", "evil.invalid", 1), strings.Replace(goodURL, "/subscriptions/s/", "/subscriptions/other/", 1), strings.Replace(goodURL, "Microsoft.ContainerService", "Microsoft.Compute", 1), goodURL + "&sig=secret", strings.Replace(goodURL, "/locations/", "/../locations/", 1)} {
+	for _, bad := range []string{strings.Replace(goodURL, "https:", "http:", 1), strings.Replace(goodURL, "management.azure.com", "evil.invalid", 1), strings.Replace(goodURL, "/subscriptions/s/", "/subscriptions/other/", 1), strings.Replace(goodURL, "Microsoft.ContainerService", "Microsoft.Compute", 1), goodURL + "&sig=secret", goodURL + "&h=one&h=two", goodURL + "&t=%0D%0A", goodURL + "&c=" + strings.Repeat("x", 4097), strings.Replace(goodURL, "/locations/", "/../locations/", 1)} {
 		raw, _ := json.Marshal(armPollRef{URL: bad, Kind: "async", Resource: clusterID})
 		if _, e := p.PollARM(core.WithBudget(context.Background(), "aks_operation_status"), string(raw)); e == nil {
 			t.Errorf("accepted poll URL %s", bad)

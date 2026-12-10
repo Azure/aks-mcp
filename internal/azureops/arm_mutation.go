@@ -208,7 +208,18 @@ func validatePoll(reference armPollRef) (*url.URL, error) {
 		return invalid()
 	}
 	for key, values := range query {
-		if key != "api-version" || len(values) != 1 || values[0] == "" || len(values[0]) > 40 {
+		// ContainerService signs real operation URLs with opaque t/c/s/h
+		// parameters. Preserve these server-supplied values privately; they are
+		// never accepted from tool input or exposed in operation results.
+		limit := 4096
+		switch key {
+		case "api-version":
+			limit = 40
+		case "t", "c", "s", "h":
+		default:
+			return invalid()
+		}
+		if len(values) != 1 || values[0] == "" || len(values[0]) > limit || strings.ContainsAny(values[0], "\x00\r\n") {
 			return invalid()
 		}
 	}

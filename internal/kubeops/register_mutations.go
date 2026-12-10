@@ -12,6 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	kubejson "k8s.io/apimachinery/pkg/util/json"
 )
 
 // Mutation input structs intentionally contain only bounded, declarative
@@ -325,7 +326,7 @@ func (s *service) creationObject(in resourceCreateInput, p core.Profile) (*unstr
 		}
 	}
 	var obj unstructured.Unstructured
-	if e = json.Unmarshal(p.Spec, &obj); e != nil || obj.Object == nil {
+	if e = kubejson.Unmarshal(p.Spec, &obj.Object); e != nil || obj.Object == nil {
 		return fail(core.Invalid("profile contains invalid Kubernetes JSON"))
 	}
 	if metadata, exists := obj.Object["metadata"]; exists {

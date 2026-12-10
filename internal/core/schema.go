@@ -1,6 +1,10 @@
 package core
 
-import "github.com/google/jsonschema-go/jsonschema"
+import (
+	"slices"
+
+	"github.com/google/jsonschema-go/jsonschema"
+)
 
 // Contract enums are enforced by the protocol and independently checked by
 // domain handlers. A caller cannot turn a resource kind into an API path.
@@ -60,7 +64,7 @@ func operationSchema(s *jsonschema.Schema, name string) {
 		for field, p := range s.Properties {
 			if values, ok := enums[field]; ok {
 				dest := p
-				if p.Type == "array" {
+				if p.Type == "array" || slices.Contains(p.Types, "array") {
 					dest = p.Items
 				}
 				if dest != nil {
