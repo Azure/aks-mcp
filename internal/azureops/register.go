@@ -71,7 +71,13 @@ func RegisterWithProvider(s *mcp.Server, rt *core.Runtime, p Provider) error {
 		if e := i.Validate(); e != nil {
 			return core.Result[Page[TargetSummary]]{}, e
 		}
-		return cachedPage(ctx, rt, i.Pagination, i, func() (Page[TargetSummary], error) { return p.ListConfiguredTargets(ctx, i, i.Pagination) })
+		return cachedPage(ctx, rt, i.Pagination, i, func() (Page[TargetSummary], error) {
+			page, e := p.ListConfiguredTargets(ctx, i, i.Pagination)
+			for j := range page.Items {
+				page.Items[j].Profiles = rt.ProfileSummaries(page.Items[j].Alias, false)
+			}
+			return page, e
+		})
 	}); e != nil {
 		return e
 	}
@@ -123,7 +129,13 @@ func RegisterWithProvider(s *mcp.Server, rt *core.Runtime, p Provider) error {
 		if e := i.Validate(); e != nil {
 			return core.Result[Page[FleetSummary]]{}, e
 		}
-		return cachedPage(ctx, rt, i.Pagination, i, func() (Page[FleetSummary], error) { return p.ListFleets(ctx, i, i.Pagination) })
+		return cachedPage(ctx, rt, i.Pagination, i, func() (Page[FleetSummary], error) {
+			page, e := p.ListFleets(ctx, i, i.Pagination)
+			for j := range page.Items {
+				page.Items[j].Profiles = rt.ProfileSummaries(page.Items[j].Alias, true)
+			}
+			return page, e
+		})
 	}); e != nil {
 		return e
 	}
@@ -200,6 +212,11 @@ func RegisterWithProvider(s *mcp.Server, rt *core.Runtime, p Provider) error {
 		return cachedPage(ctx, rt, i.Pagination, i, func() (Page[PlacementSummary], error) { return p.ListPlacements(ctx, i, i.Pagination) })
 	}); e != nil {
 		return e
+	}
+	if ap, ok := p.(*ARMProvider); ok {
+		if e := RegisterMutations(s, rt, ap); e != nil {
+			return e
+		}
 	}
 	return core.Register[PlacementInput, PlacementSummary](s, rt, "aks_fleet_placement_get", "fleet", "Get one ClusterResourcePlacement.", func(ctx context.Context, i PlacementInput) (core.Result[PlacementSummary], error) {
 		if e := i.Validate(); e != nil {

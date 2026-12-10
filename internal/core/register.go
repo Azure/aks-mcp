@@ -15,22 +15,22 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 )
 
-var Catalog = map[string]string{
-	"aks_targets_list": "aks", "aks_cluster_get": "aks", "aks_nodepools_list": "aks", "aks_nodepool_get": "aks", "aks_network_get": "aks", "aks_nodepool_compute_get": "aks",
-	"k8s_resources_list": "kubernetes", "k8s_resource_get": "kubernetes", "k8s_events_list": "kubernetes", "k8s_pod_logs_get": "kubernetes", "k8s_metrics_get": "kubernetes",
-	"aks_metric_namespaces_list": "monitor", "aks_metric_definitions_list": "monitor", "aks_metrics_get": "monitor", "aks_resource_health_events_list": "monitor", "aks_diagnostic_settings_list": "monitor", "aks_control_plane_logs_get": "monitor", "aks_app_telemetry_get": "monitor",
-	"aks_advisor_recommendations_list": "advisor", "aks_advisor_report_get": "advisor",
-	"aks_detectors_list": "detectors", "aks_detector_report_get": "detectors", "aks_detector_category_report_get": "detectors",
-	"aks_fleets_list": "fleet", "aks_fleet_get": "fleet", "aks_fleet_members_list": "fleet", "aks_fleet_member_get": "fleet", "aks_fleet_update_runs_list": "fleet", "aks_fleet_update_run_get": "fleet", "aks_fleet_update_strategies_list": "fleet", "aks_fleet_update_strategy_get": "fleet", "aks_fleet_placements_list": "fleet", "aks_fleet_placement_get": "fleet",
+// registeredOperation holds a strict per-action contract, independent of the public
+// grouped schema. A group never accepts a union of arbitrary action parameters.
+type registeredOperation struct {
+	spec   OperationSpec
+	schema *jsonschema.Schema
+	call   func(context.Context, json.RawMessage) (*mcp.CallToolResult, error)
 }
 
-// Register is the only MCP-to-business entry point. Schemas describe inputs;
-// runtime target and namespace policy still applies independently.
+// Register keeps internal operation IDs stable for authorization, budgets and
+// cursors while advertising a small number of domain tools.
 func Register[I, O any](s *mcp.Server, rt *Runtime, name, toolset, description string, handler func(context.Context, I) (Result[O], error)) error {
-	if Catalog[name] != toolset {
+	spec, ok := Operations[name]
+	if !ok || spec.Toolset != toolset {
 		return Error("internal_error", "operation is not in the reviewed catalog")
 	}
-	if !rt.Enabled(toolset) {
+	if !rt.Enabled(toolset) || accessRank(rt.settings.AccessLevel) < accessRank(spec.Access) {
 		return nil
 	}
 	schema, e := jsonschema.ForType(reflect.TypeFor[I](), &jsonschema.ForOptions{})
@@ -39,68 +39,83 @@ func Register[I, O any](s *mcp.Server, rt *Runtime, name, toolset, description s
 	}
 	constrain(schema)
 	operationSchema(schema, name)
-	no := false
-	yes := true
-	mcp.AddTool(s, &mcp.Tool{Name: name, Description: description, InputSchema: schema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: &no, IdempotentHint: true, OpenWorldHint: &yes}}, func(ctx context.Context, req *mcp.CallToolRequest, in I) (res *mcp.CallToolResult, out Result[O], err error) {
+	inputValidator, e := schema.Resolve(nil)
+	if e != nil {
+		return e
+	}
+	outputSchema, e := jsonschema.ForType(reflect.TypeFor[Result[O]](), &jsonschema.ForOptions{})
+	if e != nil {
+		return e
+	}
+	outputValidator, e := outputSchema.Resolve(nil)
+	if e != nil {
+		return e
+	}
+	entry := registeredOperation{spec: spec, schema: schema}
+	entry.call = func(ctx context.Context, raw json.RawMessage) (result *mcp.CallToolResult, err error) {
 		start := time.Now()
 		target := ""
-		var fields map[string]json.RawMessage
-		_ = json.Unmarshal(req.Params.Arguments, &fields)
-		for _, key := range []string{"cluster", "fleet"} {
-			if b := fields[key]; b != nil {
-				_ = json.Unmarshal(b, &target)
-			}
-		}
 		defer func() {
 			if recover() != nil {
-				res = nil
-				out = Result[O]{}
-				err = Error("internal_error", "diagnostic operation failed")
+				result = nil
+				err = Error("internal_error", "operation failed")
 			}
-			if target != "" {
-				if _, e := rt.Target(target); e != nil {
-					if _, e := rt.Fleet(target); e != nil {
-						target = "unconfigured"
+			slog.Info("operation", "operation", name, "target", target, "duration_ms", time.Since(start).Milliseconds(), "success", err == nil)
+		}()
+		var fields map[string]any
+		if e := json.Unmarshal(raw, &fields); e != nil || fields == nil {
+			return nil, Invalid("arguments must be an object")
+		}
+		if e := inputValidator.Validate(fields); e != nil {
+			return nil, Invalid("arguments do not match the selected action schema")
+		}
+		for _, key := range []string{"cluster", "fleet"} {
+			if alias, ok := fields[key].(string); ok {
+				if key == "cluster" {
+					if _, e := rt.Target(alias); e != nil {
+						return nil, e
+					}
+				} else {
+					if _, e := rt.Fleet(alias); e != nil {
+						return nil, e
 					}
 				}
-			}
-			slog.Info("diagnostic operation", "operation", name, "target", target, "duration_ms", time.Since(start).Milliseconds(), "success", err == nil)
-		}()
-		if !rt.Enabled(toolset) {
-			return nil, out, Error("scope_denied", "toolset is disabled")
-		}
-		if b := fields["cluster"]; b != nil {
-			var a string
-			_ = json.Unmarshal(b, &a)
-			if _, e := rt.Target(a); e != nil {
-				return nil, out, e
+				// Fleet mutations can also reference a member cluster. The primary target
+				// is always the fleet when present.
+				if key == "fleet" || spec.Toolset != "fleet" {
+					target = alias
+				}
 			}
 		}
-		if b := fields["fleet"]; b != nil {
-			var a string
-			_ = json.Unmarshal(b, &a)
-			if _, e := rt.Fleet(a); e != nil {
-				return nil, out, e
+		if alias, ok := fields["application"].(string); ok {
+			cluster, _ := fields["cluster"].(string)
+			if _, e := rt.Application(cluster, alias); e != nil {
+				return nil, e
 			}
 		}
-		if b := fields["application"]; b != nil {
-			var a, c string
-			_ = json.Unmarshal(b, &a)
-			_ = json.Unmarshal(fields["cluster"], &c)
-			if _, e := rt.Application(c, a); e != nil {
-				return nil, out, e
-			}
+		if e := rt.Authorize(name, target); e != nil {
+			return nil, e
+		}
+		var in I
+		if e := json.Unmarshal(raw, &in); e != nil {
+			return nil, Invalid("invalid typed arguments")
 		}
 		ctx, cancel := context.WithTimeout(ctx, time.Duration(rt.settings.TimeoutSeconds)*time.Second)
 		defer cancel()
 		ctx = WithBudget(ctx, name)
 		ctx, span := otel.Tracer("aks-mcp").Start(ctx, name)
-		defer func() { span.SetAttributes(attribute.Bool("success", err == nil)); span.End() }()
+		defer func() {
+			if recover() != nil {
+				result = nil
+				err = Error("internal_error", "operation failed")
+			}
+			span.SetAttributes(attribute.Bool("success", err == nil))
+			span.End()
+		}()
 		span.SetAttributes(attribute.String("operation", name), attribute.String("target", target))
-		var e error
-		out, e = handler(ctx, in)
+		out, e := handler(ctx, in)
 		if e != nil {
-			return nil, Result[O]{}, SafeError(e)
+			return nil, SafeError(e)
 		}
 		if out.FetchedAt.IsZero() {
 			out.FetchedAt = time.Now().UTC()
@@ -108,13 +123,88 @@ func Register[I, O any](s *mcp.Server, rt *Runtime, name, toolset, description s
 		if out.Warnings == nil {
 			out.Warnings = []Warning{}
 		}
-		if e = boundOutput(&out); e != nil {
-			return nil, Result[O]{}, e
+		if e := boundOutput(&out); e != nil {
+			return nil, e
 		}
-		return nil, out, nil
+		data, e := json.Marshal(out)
+		if e != nil {
+			return nil, Error("internal_error", "invalid operation output")
+		}
+		var generic any
+		if e = json.Unmarshal(data, &generic); e != nil {
+			return nil, e
+		}
+		if e = outputValidator.Validate(generic); e != nil {
+			return nil, Error("internal_error", "output does not match the operation contract")
+		}
+		return &mcp.CallToolResult{StructuredContent: json.RawMessage(data), Content: []mcp.Content{&mcp.TextContent{Text: string(data)}}}, nil
+	}
+	if rt.groups == nil {
+		rt.groups = map[string]map[string]registeredOperation{}
+	}
+	if rt.groups[spec.Tool] == nil {
+		rt.groups[spec.Tool] = map[string]registeredOperation{}
+	}
+	rt.groups[spec.Tool][spec.Action] = entry
+	return registerGroup(s, rt, spec.Tool)
+}
+
+func registerGroup(s *mcp.Server, rt *Runtime, name string) error {
+	// Copy the registry so the handler's contract remains immutable after publish.
+	actions := map[string]registeredOperation{}
+	for action, entry := range rt.groups[name] {
+		actions[action] = entry
+	}
+	schema, e := groupSchema(name, actions)
+	if e != nil {
+		return e
+	}
+	readonly := true
+	for _, entry := range actions {
+		readonly = readonly && entry.spec.Access == "readonly"
+	}
+	tool := &mcp.Tool{Name: name, Description: groupDescriptions[name], InputSchema: schema, OutputSchema: publicOutputSchema,
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readonly, DestructiveHint: ptr(!readonly), IdempotentHint: readonly, OpenWorldHint: ptr(true)}}
+	s.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var fields map[string]json.RawMessage
+		if e := json.Unmarshal(req.Params.Arguments, &fields); e != nil || fields == nil {
+			return toolFailure(Invalid("arguments must be an object")), nil
+		}
+		selector := "action"
+		if name == "aks_targets" {
+			selector = "kind"
+		}
+		action := ""
+		if _, single := actions[""]; !single {
+			raw, ok := fields[selector]
+			if !ok && name == "aks_targets" {
+				action = "cluster"
+			} else if !ok || json.Unmarshal(raw, &action) != nil {
+				return toolFailure(Invalid("a valid %s is required", selector)), nil
+			}
+			delete(fields, selector)
+		}
+		entry, ok := actions[action]
+		if !ok {
+			return toolFailure(Invalid("unknown or unavailable action")), nil
+		}
+		raw, e := json.Marshal(fields)
+		if e != nil {
+			return nil, e
+		}
+		result, e := entry.call(ctx, raw)
+		if e != nil {
+			return toolFailure(SafeError(e)), nil
+		}
+		return result, nil
 	})
 	return nil
 }
+
+func toolFailure(err error) *mcp.CallToolResult {
+	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}
+}
+
 func SafeError(err error) error {
 	var safe *ToolError
 	if errors.As(err, &safe) {
@@ -144,6 +234,12 @@ func constrain(s *jsonschema.Schema) {
 			p.MinLength = ptr(1)
 		}
 		switch name {
+		case "request_id":
+			p.Pattern = `^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`
+			p.MaxLength = ptr(36)
+		case "replicas", "count", "min_count", "max_count":
+			p.Minimum = fptr(0)
+			p.Maximum = fptr(10000)
 		case "value":
 			p.MinLength = ptr(0)
 		case "values":

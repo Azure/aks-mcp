@@ -47,7 +47,7 @@ func TestRegisterConcurrentCallsDoNotCrossResults(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			r, e := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "aks_cluster_get", Arguments: map[string]any{"cluster": "prod", "fail": fail}})
+			r, e := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "aks_inspect", Arguments: map[string]any{"action": "cluster_get", "cluster": "prod", "fail": fail}})
 			if e != nil {
 				mu.Lock()
 				failures = append(failures, e.Error())

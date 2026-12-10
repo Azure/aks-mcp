@@ -7,9 +7,17 @@ import (
 )
 
 type Runtime struct {
-	settings Settings
-	mu       sync.Mutex
-	cursors  map[string]cursorEntry
+	settings         Settings
+	mu               sync.Mutex
+	cursors          map[string]cursorEntry
+	groups           map[string]map[string]registeredOperation
+	storeMu          sync.Mutex
+	store            *OperationStore
+	binding          string
+	closed           bool
+	activeOperations sync.WaitGroup
+	closeOnce        sync.Once
+	closeErr         error
 }
 
 func NewRuntime(c Settings) (*Runtime, error) {
@@ -96,4 +104,20 @@ func Namespaces(t ClusterTarget, ns []string) ([]string, error) {
 	}
 	slices.Sort(out)
 	return out, nil
+}
+
+// Close releases durable operation state ownership after all calls have stopped.
+func (r *Runtime) Close() error {
+	r.closeOnce.Do(func() {
+		r.storeMu.Lock()
+		r.closed = true
+		r.storeMu.Unlock()
+		r.activeOperations.Wait()
+		r.storeMu.Lock()
+		defer r.storeMu.Unlock()
+		if r.store != nil {
+			r.closeErr = r.store.Close()
+		}
+	})
+	return r.closeErr
 }

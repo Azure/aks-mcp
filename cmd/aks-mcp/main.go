@@ -31,7 +31,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	path := f.String("config", "", "Path to trusted target configuration (JSON)")
 	toolsets := f.String("toolsets", "", "Comma-separated toolsets; default aks,kubernetes,monitor")
 	transport := f.String("transport", "stdio", "Transport (stdio only)")
-	level := f.String("access-level", "readonly", "Compatibility flag; only readonly is supported")
+	level := f.String("access-level", "readonly", "Maximum access: readonly, readwrite, admin")
 	logLevel := f.String("log-level", "info", "Logging level: debug, info, warn, error")
 	otlp := f.String("otlp-endpoint", "", "Optional trusted OpenTelemetry endpoint")
 	showVersion := f.Bool("version", false, "Print version and exit")
@@ -54,8 +54,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if *transport != "stdio" {
 		return fmt.Errorf("only local stdio transport is supported")
 	}
-	if *level != "readonly" {
-		return fmt.Errorf("vNext supports readonly diagnostics only; readwrite/admin were removed")
+	if *level != "readonly" && *level != "readwrite" && *level != "admin" {
+		return fmt.Errorf("access-level must be readonly, readwrite, or admin")
 	}
 	var sl slog.Level
 	if err := sl.UnmarshalText([]byte(*logLevel)); err != nil {
@@ -66,6 +66,11 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	f.Visit(func(flag *flag.Flag) {
+		if flag.Name == "access-level" {
+			cfg.AccessLevel = *level
+		}
+	})
 	if *toolsets != "" {
 		cfg.Toolsets = strings.Split(*toolsets, ",")
 		for i := range cfg.Toolsets {
@@ -95,5 +100,6 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	defer func() { _ = service.Close() }()
 	return service.Run(ctx)
 }

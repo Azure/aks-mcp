@@ -1,0 +1,272 @@
+# Scoped management and compact MCP tools
+
+This design supersedes the public tool catalog and readonly-only access model in
+[the initial vNext design](aks-mcp-vnext.md). It retains its bounded diagnostic
+providers, target scopes, pagination, telemetry policy and local stdio transport.
+
+## Public surface
+
+Tools group related operations using a required `action` discriminator. Each
+branch has a separate, closed schema and a typed server-side handler. Parameters
+from another action are rejected. There is no generic command, REST, patch,
+manifest, URL, API version, identity or credential parameter.
+
+| Enabled toolsets | readonly | readwrite | admin |
+| --- | ---: | ---: | ---: |
+| Default: aks, kubernetes, monitor | 7 | 9 | 11 |
+| All six toolsets | 10 | 13 | 16 |
+
+`readonly` is the default. `readwrite` includes reads and fixed modifications;
+`admin` also includes the listed lifecycle operations. Configure `access_level`
+in the startup JSON or override it with `--access-level`. A target's optional
+`access_level` is a ceiling: effective permission is the lower of process and
+target levels. Tool annotations describe behavior; authorization is enforced
+independently for every selected action before provider access.
+
+The 16 names are:
+
+| Access | Public tools |
+| --- | --- |
+| readonly | `aks_targets`, `aks_inspect`, `k8s_inspect`, `k8s_logs`, `aks_metrics`, `aks_monitor`, `aks_app_telemetry`, `aks_advisor`, `aks_detectors`, `aks_fleet_inspect` |
+| readwrite | `aks_modify`, `k8s_modify`, `aks_fleet_modify` |
+| admin | `aks_admin`, `k8s_admin`, `aks_fleet_admin` |
+
+### Read operations and migration
+
+`aks_targets` uses `kind=cluster|fleet`, defaulting to `cluster`. The Fleet branch
+requires the Fleet toolset. `k8s_logs` and `aks_app_telemetry` have no discriminator.
+All other tools require `action`. Parameters and diagnostic DTOs from the initial
+catalog remain unchanged unless specified below. Old names are internal operation
+IDs only and are no longer advertised or callable.
+
+| Old name | New tool | Action (or kind) |
+| --- | --- | --- |
+| aks_targets_list | aks_targets | kind=cluster |
+| aks_fleets_list | aks_targets | kind=fleet |
+| aks_cluster_get | aks_inspect | cluster_get |
+| aks_nodepools_list | aks_inspect | nodepools_list |
+| aks_nodepool_get | aks_inspect | nodepool_get |
+| aks_network_get | aks_inspect | network_get |
+| aks_nodepool_compute_get | aks_inspect | nodepool_compute_get |
+| k8s_resources_list | k8s_inspect | resources_list |
+| k8s_resource_get | k8s_inspect | resource_get |
+| k8s_events_list | k8s_inspect | events_list |
+| k8s_metrics_get | k8s_inspect | metrics_get |
+| k8s_pod_logs_get | k8s_logs | none |
+| aks_metric_namespaces_list | aks_metrics | namespaces_list |
+| aks_metric_definitions_list | aks_metrics | definitions_list |
+| aks_metrics_get | aks_metrics | values_get |
+| aks_resource_health_events_list | aks_monitor | health_events_list |
+| aks_diagnostic_settings_list | aks_monitor | diagnostic_settings_list |
+| aks_control_plane_logs_get | aks_monitor | control_plane_logs_get |
+| aks_app_telemetry_get | aks_app_telemetry | none |
+| aks_advisor_recommendations_list | aks_advisor | recommendations_list |
+| aks_advisor_report_get | aks_advisor | report_get |
+| aks_detectors_list | aks_detectors | list |
+| aks_detector_report_get | aks_detectors | report_get |
+| aks_detector_category_report_get | aks_detectors | category_report_get |
+| aks_fleet_get | aks_fleet_inspect | fleet_get |
+| aks_fleet_members_list | aks_fleet_inspect | members_list |
+| aks_fleet_member_get | aks_fleet_inspect | member_get |
+| aks_fleet_update_runs_list | aks_fleet_inspect | update_runs_list |
+| aks_fleet_update_run_get | aks_fleet_inspect | update_run_get |
+| aks_fleet_update_strategies_list | aks_fleet_inspect | update_strategies_list |
+| aks_fleet_update_strategy_get | aks_fleet_inspect | update_strategy_get |
+| aks_fleet_placements_list | aks_fleet_inspect | placements_list |
+| aks_fleet_placement_get | aks_fleet_inspect | placement_get |
+
+`aks_inspect`, `k8s_inspect`, and `aks_fleet_inspect` also support
+`action=operation_status`, requiring `operation_id` plus `cluster` or `fleet`.
+The ID must belong to that domain, target and persisted configuration binding.
+
+Kubernetes resource projections include `uid` and `resource_version`. Refresh
+these values before a modification or deletion. Azure ETags are exposed where
+available. The pinned APIs support conditions for cluster/node-pool PUT/DELETE
+and Fleet resource mutations; AKS start/stop do not support conditions.
+Configured target discovery includes available profile aliases and kinds, never
+profile bodies, credentials or identity material.
+
+### Mutation parameters
+
+All actions below require a configured `cluster` or `fleet` alias, `action`, and
+`request_id` (UUID). `dry_run` is optional and defaults to `false`. A true value
+runs local validation and read-only preflight and returns a preview; it never
+sends a write request, including Kubernetes server-side dry-run requests.
+
+`?` denotes an optional field. Numbers are integers. Names are validated resource
+names; they cannot become arbitrary API paths. Additional action-specific fields:
+
+| Tool | Action | Parameters |
+| --- | --- | --- |
+| aks_modify | nodepool_scale | node_pool, count |
+| aks_modify | autoscaler_set | node_pool, enabled:boolean, min_count?, max_count? |
+| k8s_modify | scale | kind, name, namespace?, resource_version, uid?, replicas |
+| k8s_modify | restart | kind, name, namespace?, resource_version, uid? |
+| k8s_modify | image_set | kind, name, namespace?, resource_version, uid?, container, image_profile |
+| aks_fleet_modify | member_group_set | member, group |
+| aks_fleet_modify | update_run_start | update_run |
+| aks_fleet_modify | update_run_stop | update_run |
+| aks_admin | cluster_create | profile |
+| aks_admin | cluster_delete | none |
+| aks_admin | cluster_start | none |
+| aks_admin | cluster_stop | none |
+| aks_admin | cluster_upgrade | version |
+| aks_admin | nodepool_create | node_pool, profile |
+| aks_admin | nodepool_delete | node_pool |
+| aks_admin | nodepool_upgrade | node_pool, version |
+| k8s_admin | resource_create | profile, name, namespace?, replicas? |
+| k8s_admin | resource_delete | kind, name, namespace?, uid, resource_version |
+| k8s_admin | node_cordon | node, resource_version |
+| k8s_admin | node_uncordon | node, resource_version |
+| aks_fleet_admin | fleet_create | profile |
+| aks_fleet_admin | fleet_delete | none |
+| aks_fleet_admin | member_add | member, cluster, group? |
+| aks_fleet_admin | member_delete | member |
+| aks_fleet_admin | update_strategy_create | name, profile |
+| aks_fleet_admin | update_strategy_delete | update_strategy |
+| aks_fleet_admin | update_run_create | name, profile |
+| aks_fleet_admin | update_run_delete | update_run |
+| aks_fleet_admin | placement_create | name, profile |
+| aks_fleet_admin | placement_delete | placement |
+
+Scale supports `deployment` and `statefulset`. Restart/image changes also support
+`daemonset`. Image changes address one named container and require a configured
+image alias; callers cannot supply an image URL or change all containers at once.
+Kubernetes replica counts are bounded to 0..10000, with tighter creation-profile
+bounds when configured. Node-pool counts are bounded to 0..1000; system pools require at least one node.
+Enabling autoscaling requires min_count and max_count; disabling rejects bounds.
+Manual scaling requires autoscaling to be disabled.
+
+Create profiles support Deployment, StatefulSet, DaemonSet, Job, CronJob, Service,
+Ingress, PersistentVolumeClaim and Namespace. Deletion also supports Pod and
+ReplicaSet. Namespace creation/deletion requires both cluster-scoped permission
+and membership of the namespace name in the configured allowlist. Node operations
+require cluster-scoped permission. No node delete/drain, Secret, RBAC, CRD,
+PersistentVolume or EndpointSlice management is exposed.
+
+### Profiles and target creation
+
+Profiles are administrator-owned startup configuration:
+
+```json
+{
+  "profiles": {
+    "api-image": {
+      "kind": "image",
+      "targets": ["prod"],
+      "spec": {"image": "registry.example.com/api:approved"}
+    },
+    "api-deployment": {
+      "kind": "kubernetes/Deployment",
+      "targets": ["prod"],
+      "min_replicas": 1,
+      "max_replicas": 5,
+      "spec": {
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "metadata": {"labels": {"app": "api"}},
+        "spec": {
+          "replicas": 2,
+          "selector": {"matchLabels": {"app": "api"}},
+          "template": {
+            "metadata": {"labels": {"app": "api"}},
+            "spec": {"containers": [{"name": "api", "image": "registry.example.com/api:approved"}]}
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+Supported profile kinds are `image`, `kubernetes/<Kind>`, `aks/cluster`,
+`aks/nodepool`, `fleet/fleet`, `fleet/update_strategy`, `fleet/update_run`, and
+`fleet/placement`. `spec` is a fixed JSON resource body owned by the administrator.
+It is not a template language: no variable interpolation, free-form caller
+parameters, remote manifests or URL fetching occurs. The implementation overrides
+only explicit resource identity fields and the documented optional replicas.
+The fixed writable schemas validate nested required fields before dispatch. Fleet
+update-run profiles must select either an inline strategy or an updateStrategyId.
+Dry-run is a local/read preflight, so service-side policy or quota can still reject
+a real write. Changing configuration requires restarting the server.
+
+Cluster/Fleet creation uses an already configured alias and resource ID, including
+its subscription/resource group/name. It cannot register a target dynamically.
+Fleet member addition accepts an already configured cluster alias. Kubernetes
+credentials and context selection remain entirely in trusted startup configuration.
+Profiles are part of the authority granted by the administrator and must be reviewed
+with the privileges of the Azure/Kubernetes identity that will apply them.
+
+## Durable execution and concurrency
+
+Before a real write, the server reserves the UUID in a private operation ledger.
+It records dispatch intent durably before sending the request. Replaying a UUID
+with the same operation, parameters and configuration binding returns its existing
+result; using the UUID for a different request fails with a conflict. Dry runs do
+not reserve the UUID, so a reviewed preview can be submitted using the same ID.
+
+The ledger is limited to 1024 records. Succeeded/failed records are retained for
+24 hours; running and unknown records are not silently evicted. Deduplication is
+therefore guaranteed within retention, not forever. If active records fill the
+ledger, new mutations fail closed. Persisted state contains hashes, safe projected
+changes, status and a private polling reference; it does not contain credentials,
+raw arguments, manifests or raw provider responses.
+
+`state_dir` is trusted startup configuration. The default is an instance directory
+under the user's cache, derived from target/scope/profile bindings. Its directory
+and files use Unix modes 0700 and 0600; Windows deployments must use a private
+directory protected by the operator's ACLs. An exclusive OS lock prevents two processes
+from mutating the same ledger. Close the server cleanly when possible; after a
+crash, OS lock release permits reopening and recovery. Storage must provide local
+filesystem locking, atomic rename and durable flush semantics. Use a persistent
+volume when running in a container.
+
+After restart, `preparing` and `dispatched` records become `unknown`; an uncertain
+request is never automatically repeated. Running Azure operations retain their
+server-owned polling reference. The reference is validated for Azure origin and
+subscription, persisted privately and never returned to the model. Poll through
+the inspect tool's `operation_status` action. Cancellation or timeout of an MCP
+request does not cancel an operation already accepted by Azure.
+
+Kubernetes patches use a resourceVersion JSON Patch test; deletes use UID and
+resourceVersion preconditions. Creation uses the API's atomic named create and
+never replaces an existing object. ARM uses conditional requests only where the
+specific API supports them; otherwise the result explicitly describes the lack
+of atomic concurrency protection. A preflight GET alone is not compare-and-swap.
+
+Mutation `data` contains:
+
+| Field | Meaning |
+| --- | --- |
+| operation_id | Opaque persisted identifier; empty for a preview |
+| status | preview, preparing, dispatched, running, succeeded, failed, or unknown |
+| resource | Safe resource reference when known |
+| changes | Projected field/before/after changes; no full manifest |
+| concurrency_protection | Actual protection or its limitation |
+| error_code | Sanitized machine-readable failure code, if present |
+
+`succeeded` means the request completed according to the provider API. For
+Kubernetes, it does not imply a workload rollout is healthy or deletion has finished
+through finalizers. Inspect current resource state separately.
+
+## Schema and protocol budgets
+
+The public output schema describes the common `data`, `partial`, `warnings`,
+`fetched_at` envelope. Each handler still validates its complete typed result DTO
+on the server before emitting structured content plus the JSON text fallback.
+Input branches reuse identical schema definitions without relaxing validation.
+Budgets, cursors, authorization and audit events retain individual operation IDs.
+
+The previous 33-tool catalog occupied 49,650 compact JSON bytes. The implemented
+all-domain catalogs measure 21,074 bytes (10 readonly tools) and 37,180 bytes
+(16 admin tools). Protocol tests
+limit the new all-domain readonly catalog to 30 KiB and the full 16-tool admin
+catalog to 40 KiB. These are byte budgets, not token estimates: clients differ in
+how tool schemas are injected into prompts. Toolsets still allow clients to load
+only the domains they need. The server does not depend on dynamic tool discovery
+or a model-generated execution DSL.
+
+The official MCP Go SDK remains the protocol layer. Structured outputs, tool
+annotations and the current discover flow remain supported, alongside tested older
+initialization revisions. Asynchronous operations use explicit status actions;
+no extra task tool or long-lived mutation call is required.

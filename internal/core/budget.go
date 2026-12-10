@@ -9,6 +9,29 @@ import (
 )
 
 type callKey struct{}
+type mutationDispatchKey struct{}
+type mutationDispatch struct {
+	mu   sync.Mutex
+	sent bool
+}
+
+func allowMutationDispatch(ctx context.Context) context.Context {
+	return context.WithValue(ctx, mutationDispatchKey{}, &mutationDispatch{})
+}
+func takeMutationDispatch(ctx context.Context) error {
+	p, ok := ctx.Value(mutationDispatchKey{}).(*mutationDispatch)
+	if !ok {
+		return Error("scope_denied", "writes are only permitted in the durable dispatch phase")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.sent {
+		return Error("mutation_retry_denied", "mutation requests are never automatically repeated")
+	}
+	p.sent = true
+	return nil
+}
+
 type callState struct {
 	mu        sync.Mutex
 	requests  int
@@ -44,12 +67,37 @@ func (t BudgetTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, e
 	}
 	b := req.Context().Value(callKey{}).(*callState)
+	safeRead := req.Method == http.MethodGet || req.Method == http.MethodHead
+	// Azure Log Analytics uses POST for fixed read queries. PUT/PATCH/DELETE
+	// always require a durable dispatch permit, even under a readonly budget.
+	if req.Method == http.MethodPost {
+		op, known := Operations[b.operation]
+		safeRead = !known || op.Access == "readonly"
+	}
+	if !safeRead {
+		if e := takeMutationDispatch(req.Context()); e != nil {
+			return nil, e
+		}
+	}
 	select {
 	case b.slots <- struct{}{}:
 	case <-req.Context().Done():
 		return nil, req.Context().Err()
 	}
 	base := t.Base
+	// Provider injection may already carry the shared transport. Apply the same
+	// budget and mutation permit exactly once per outbound network attempt.
+	for {
+		switch inner := base.(type) {
+		case BudgetTransport:
+			base = inner.Base
+		case *BudgetTransport:
+			base = inner.Base
+		default:
+			goto unwrapped
+		}
+	}
+unwrapped:
 	if base == nil {
 		base = http.DefaultTransport
 	}
@@ -88,4 +136,14 @@ func (b *boundedBody) Read(p []byte) (int, error) {
 func (b *boundedBody) Close() error { e := b.body.Close(); b.once.Do(b.release); return e }
 func HTTPClient() *http.Client {
 	return &http.Client{Transport: BudgetTransport{}, Timeout: 60 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+func mutationDispatched(ctx context.Context) bool {
+	p, ok := ctx.Value(mutationDispatchKey{}).(*mutationDispatch)
+	if !ok {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.sent
 }

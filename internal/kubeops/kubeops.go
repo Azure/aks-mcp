@@ -154,6 +154,10 @@ func kubeError(err error) error {
 		return nil
 	}
 	switch {
+	case apierrors.IsConflict(err):
+		return core.Error("conflict", "Kubernetes resource changed")
+	case apierrors.IsInvalid(err), apierrors.IsBadRequest(err):
+		return core.Error("upstream_rejected", "Kubernetes rejected the resource change")
 	case apierrors.IsNotFound(err):
 		return core.Error("not_found", "Kubernetes resource was not found")
 	case apierrors.IsForbidden(err):
@@ -211,7 +215,10 @@ func Register(s *mcp.Server, rt *core.Runtime) error {
 	if e := core.Register(s, rt, "k8s_pod_logs_get", "kubernetes", "Read bounded logs from one Pod container.", svc.logs); e != nil {
 		return e
 	}
-	return core.Register(s, rt, "k8s_metrics_get", "kubernetes", "Read current CPU and memory usage from the Metrics API.", svc.metrics)
+	if e := core.Register(s, rt, "k8s_metrics_get", "kubernetes", "Read current CPU and memory usage from the Metrics API.", svc.metrics); e != nil {
+		return e
+	}
+	return svc.registerMutationHandlers(s)
 }
 func validName(s string) error {
 	if s == "" || len(validation.IsDNS1123Subdomain(s)) != 0 {

@@ -1,5 +1,10 @@
 # AKS-MCP vNext: Design and Tool Contract
 
+> **Historical baseline:** The [scoped management design](scoped-management.md) supersedes
+> the public tool names, tool counts, output schema advertisement and readonly-only
+> access model below. Read-operation parameters and result DTO descriptions remain
+> applicable through the documented new tool/action mapping.
+
 Status: implementation contract. Release scope: local, single-user, read-only diagnostics.
 Tool and configuration compatibility is intentionally broken; protocol compatibility is retained.
 

@@ -56,6 +56,27 @@ func session(t *testing.T, rt *core.Runtime) (*mcp.ClientSession, func()) {
 
 func call(t *testing.T, s *mcp.ClientSession, name string, args map[string]any) *mcp.CallToolResult {
 	t.Helper()
+	// Public MCP tools are grouped; retain concise internal names in these
+	// legacy tests while selecting the corresponding action explicitly.
+	if strings.HasPrefix(name, "k8s_") {
+		var action string
+		switch name {
+		case "k8s_resources_list":
+			action = "resources_list"
+		case "k8s_resource_get":
+			action = "resource_get"
+		case "k8s_events_list":
+			action = "events_list"
+		case "k8s_metrics_get":
+			action = "metrics_get"
+		case "k8s_pod_logs_get":
+			name = "k8s_logs"
+		}
+		if action != "" {
+			name = "k8s_inspect"
+			args["action"] = action
+		}
+	}
 	r, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
 	if err != nil {
 		t.Fatal(err)
@@ -246,5 +267,19 @@ func TestSecretsAndUnknownKindsAreRejected(t *testing.T) {
 		if !r.IsError {
 			t.Fatalf("expected %s to be rejected", kind)
 		}
+	}
+}
+
+func TestMutationToolsAreHiddenAtReadonlyAccess(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatalf("readonly mutation must not reach Kubernetes: %s", r.URL.Path)
+	}))
+	defer api.Close()
+	rt := testRuntime(t, api.URL, []string{"allowed"}, false)
+	s, done := session(t, rt)
+	defer done()
+	_, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: "k8s_modify", Arguments: map[string]any{"action": "scale"}})
+	if err == nil {
+		t.Fatal("expected read-only runtime to hide mutation group")
 	}
 }

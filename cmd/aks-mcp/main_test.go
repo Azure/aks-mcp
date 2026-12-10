@@ -7,7 +7,7 @@ import (
 )
 
 func TestRemovedFlagsAndModes(t *testing.T) {
-	for _, args := range [][]string{{"--transport", "http"}, {"--access-level", "admin"}, {"--access-level", "readwrite"}, {"--enabled-components", "az_cli"}, {"--additional-tools", "helm"}} {
+	for _, args := range [][]string{{"--transport", "http"}, {"--access-level", "root"}, {"--enabled-components", "az_cli"}, {"--additional-tools", "helm"}} {
 		var out, errout bytes.Buffer
 		if e := run(args, &out, &errout); e == nil {
 			t.Fatalf("accepted removed configuration %v", args)

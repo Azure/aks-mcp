@@ -1,6 +1,9 @@
 package azureops
 
-import "context"
+import (
+	"context"
+	"github.com/Azure/aks-mcp/internal/core"
+)
 
 // Provider is the only dependency required by the MCP adapter. Implementations
 // use specific Azure SDK clients or fixed service requests; they must never
@@ -26,17 +29,19 @@ type Provider interface {
 }
 
 type TargetSummary struct {
-	Namespaces         []string `json:"namespaces"`
-	DefaultNamespace   string   `json:"default_namespace"`
-	AllowClusterScoped bool     `json:"allow_cluster_scoped"`
-	Applications       []string `json:"applications"`
-	Alias              string   `json:"alias"`
-	ResourceID         string   `json:"resource_id"`
-	SubscriptionID     string   `json:"subscription_id"`
-	Name               string   `json:"name"`
-	HasKubernetes      bool     `json:"has_kubernetes"`
+	Profiles           []core.ProfileSummary `json:"profiles,omitempty"`
+	Namespaces         []string              `json:"namespaces"`
+	DefaultNamespace   string                `json:"default_namespace"`
+	AllowClusterScoped bool                  `json:"allow_cluster_scoped"`
+	Applications       []string              `json:"applications"`
+	Alias              string                `json:"alias"`
+	ResourceID         string                `json:"resource_id"`
+	SubscriptionID     string                `json:"subscription_id"`
+	Name               string                `json:"name"`
+	HasKubernetes      bool                  `json:"has_kubernetes"`
 }
 type ClusterSummary struct {
+	ETag              string `json:"etag,omitempty"`
 	Alias             string `json:"alias"`
 	ResourceID        string `json:"resource_id"`
 	Name              string `json:"name"`
@@ -46,6 +51,7 @@ type ClusterSummary struct {
 	NodeResourceGroup string `json:"node_resource_group,omitempty"`
 }
 type NodePoolSummary struct {
+	ETag                string            `json:"etag,omitempty"`
 	Name                string            `json:"name"`
 	Mode                string            `json:"mode,omitempty"`
 	VMSize              string            `json:"vm_size,omitempty"`
@@ -72,19 +78,23 @@ type ComputeSummary struct {
 	VMSize            string `json:"vm_size,omitempty"`
 }
 type FleetSummary struct {
-	Alias             string `json:"alias"`
-	ResourceID        string `json:"resource_id"`
-	Name              string `json:"name"`
-	Location          string `json:"location,omitempty"`
-	ProvisioningState string `json:"provisioning_state,omitempty"`
+	Profiles          []core.ProfileSummary `json:"profiles,omitempty"`
+	ETag              string                `json:"etag,omitempty"`
+	Alias             string                `json:"alias"`
+	ResourceID        string                `json:"resource_id"`
+	Name              string                `json:"name"`
+	Location          string                `json:"location,omitempty"`
+	ProvisioningState string                `json:"provisioning_state,omitempty"`
 }
 type FleetMemberSummary struct {
+	ETag              string `json:"etag,omitempty"`
 	Name              string `json:"name"`
 	ClusterResourceID string `json:"cluster_resource_id,omitempty"`
 	Group             string `json:"group,omitempty"`
 	ProvisioningState string `json:"provisioning_state,omitempty"`
 }
 type UpdateRunSummary struct {
+	ETag           string `json:"etag,omitempty"`
 	Name           string `json:"name"`
 	State          string `json:"state,omitempty"`
 	UpdateStrategy string `json:"update_strategy,omitempty"`
@@ -92,11 +102,14 @@ type UpdateRunSummary struct {
 	CompletedAt    string `json:"completed_at,omitempty"`
 }
 type UpdateStrategySummary struct {
+	ETag              string `json:"etag,omitempty"`
 	Name              string `json:"name"`
 	Stages            int    `json:"stages,omitempty"`
 	ProvisioningState string `json:"provisioning_state,omitempty"`
 }
 type PlacementSummary struct {
+	UID              string      `json:"uid"`
+	ResourceVersion  string      `json:"resource_version"`
 	Name             string      `json:"name"`
 	State            string      `json:"state,omitempty"`
 	SelectedClusters int         `json:"selected_clusters,omitempty"`

@@ -8,6 +8,7 @@ package kubeops
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 
@@ -23,22 +24,26 @@ type mutationTarget struct {
 	Cluster         string `json:"cluster"`
 	Namespace       string `json:"namespace,omitempty"`
 	Name            string `json:"name"`
-	ResourceVersion string `json:"resource_version,omitempty"`
+	ResourceVersion string `json:"resource_version"`
 	UID             string `json:"uid,omitempty"`
 }
 
 type ScaleInput struct {
+	core.MutationInput
 	mutationTarget
 	Kind     string `json:"kind"`
 	Replicas int64  `json:"replicas"`
 }
 type RestartInput struct {
+	core.MutationInput
 	mutationTarget
 	Kind string `json:"kind"`
 }
 type ImageSetInput struct {
+	core.MutationInput
 	mutationTarget
 	Kind         string `json:"kind"`
+	Container    string `json:"container"`
 	ImageProfile string `json:"image_profile"`
 }
 type NodeCordonInput struct {
@@ -52,6 +57,12 @@ type mutationResult struct {
 	Namespace       string `json:"namespace,omitempty"`
 	UID             string `json:"uid"`
 	ResourceVersion string `json:"resource_version"`
+}
+
+var mutableProfileKinds = map[string]bool{
+	"deployment": true, "statefulset": true, "daemonset": true, "job": true,
+	"cronjob": true, "service": true, "ingress": true, "persistentvolumeclaim": true,
+	"namespace": true,
 }
 
 func (s *service) mutationResource(in mutationTarget, kind string) (descriptor, string, error) {
@@ -108,19 +119,23 @@ func (s *service) scale(ctx context.Context, in ScaleInput) (mutationResult, err
 	}
 	u, e := r.Get(ctx, in.Name, metav1.GetOptions{})
 	if e != nil {
-		return mutationResult{}, kubeError(e)
+		return mutationResult{}, kubeMutationError(e)
 	}
 	if e = checkCurrent(u, in.ResourceVersion, in.UID); e != nil {
 		return mutationResult{}, e
 	}
-	patch := []map[string]any{{"op": "test", "path": "/metadata/resourceVersion", "value": in.ResourceVersion}, {"op": "replace", "path": "/spec/replicas", "value": in.Replicas}}
+	patch := []map[string]any{{"op": "test", "path": "/metadata/resourceVersion", "value": in.ResourceVersion}, {"op": "add", "path": "/spec/replicas", "value": in.Replicas}}
 	b, _ := json.Marshal(patch)
 	v, e := r.Patch(ctx, in.Name, types.JSONPatchType, b, metav1.PatchOptions{})
 	if e != nil {
-		return mutationResult{}, kubeError(e)
+		return mutationResult{}, kubeMutationError(e)
 	}
 	return mutationResult{Kind: d.kind, Name: v.GetName(), Namespace: v.GetNamespace(), UID: string(v.GetUID()), ResourceVersion: v.GetResourceVersion()}, nil
 }
+
+// The following aliases are intentionally kept as package-private handlers;
+// registration lives beside the existing service and wraps them with the
+// core mutation ledger.
 
 func (s *service) restart(ctx context.Context, in RestartInput, image string) (mutationResult, error) {
 	if in.Kind != "deployment" && in.Kind != "statefulset" && in.Kind != "daemonset" {
@@ -136,7 +151,7 @@ func (s *service) restart(ctx context.Context, in RestartInput, image string) (m
 	}
 	u, e := r.Get(ctx, in.Name, metav1.GetOptions{})
 	if e != nil {
-		return mutationResult{}, kubeError(e)
+		return mutationResult{}, kubeMutationError(e)
 	}
 	if e = checkCurrent(u, in.ResourceVersion, in.UID); e != nil {
 		return mutationResult{}, e
@@ -153,13 +168,13 @@ func (s *service) restart(ctx context.Context, in RestartInput, image string) (m
 	b, _ := json.Marshal(patch)
 	v, e := r.Patch(ctx, in.Name, types.JSONPatchType, b, metav1.PatchOptions{})
 	if e != nil {
-		return mutationResult{}, kubeError(e)
+		return mutationResult{}, kubeMutationError(e)
 	}
 	return mutationResult{Kind: d.kind, Name: v.GetName(), Namespace: v.GetNamespace(), UID: string(v.GetUID()), ResourceVersion: v.GetResourceVersion()}, nil
 }
 
 func (s *service) imageSet(ctx context.Context, in ImageSetInput, image string) (mutationResult, error) {
-	if image == "" || len(image) > 2048 || strings.ContainsAny(image, "\r\n") {
+	if image == "" || len(image) > 2048 || strings.ContainsAny(image, "\r\n") || in.Container == "" {
 		return mutationResult{}, core.Invalid("invalid image profile")
 	}
 	if in.Kind != "deployment" && in.Kind != "statefulset" && in.Kind != "daemonset" {
@@ -175,7 +190,7 @@ func (s *service) imageSet(ctx context.Context, in ImageSetInput, image string) 
 	}
 	u, e := r.Get(ctx, in.Name, metav1.GetOptions{})
 	if e != nil {
-		return mutationResult{}, kubeError(e)
+		return mutationResult{}, kubeMutationError(e)
 	}
 	if e = checkCurrent(u, in.ResourceVersion, in.UID); e != nil {
 		return mutationResult{}, e
@@ -185,21 +200,42 @@ func (s *service) imageSet(ctx context.Context, in ImageSetInput, image string) 
 		return mutationResult{}, core.Invalid("workload has no containers")
 	}
 	patch := []map[string]any{{"op": "test", "path": "/metadata/resourceVersion", "value": in.ResourceVersion}}
-	for i := range containers {
+	found := false
+	for i, raw := range containers {
+		m, _ := raw.(map[string]any)
+		if text(m, "name") != in.Container {
+			continue
+		}
+		found = true
 		patch = append(patch, map[string]any{"op": "replace", "path": "/spec/template/spec/containers/" + strconv.Itoa(i) + "/image", "value": image})
+	}
+	if !found {
+		return mutationResult{}, core.Invalid("container does not belong to workload")
 	}
 	b, _ := json.Marshal(patch)
 	v, e := r.Patch(ctx, in.Name, types.JSONPatchType, b, metav1.PatchOptions{})
 	if e != nil {
-		return mutationResult{}, kubeError(e)
+		return mutationResult{}, kubeMutationError(e)
 	}
 	return mutationResult{Kind: d.kind, Name: v.GetName(), Namespace: v.GetNamespace(), UID: string(v.GetUID()), ResourceVersion: v.GetResourceVersion()}, nil
 }
 
 func (s *service) delete(ctx context.Context, in mutationTarget, kind string) error {
+	if !mutableProfileKinds[strings.ToLower(kind)] && strings.ToLower(kind) != "pod" && strings.ToLower(kind) != "replicaset" {
+		return core.Invalid("resource kind is not deleteable")
+	}
 	d, ns, e := s.mutationResource(in, kind)
 	if e != nil {
 		return e
+	}
+	if strings.EqualFold(kind, "namespace") {
+		t, te := s.rt.Target(in.Cluster)
+		if te != nil {
+			return te
+		}
+		if _, te = s.rt.Namespace(t, in.Name); te != nil {
+			return te
+		}
 	}
 	if in.UID == "" {
 		return core.Invalid("uid is required for deletion")
@@ -213,9 +249,9 @@ func (s *service) delete(ctx context.Context, in mutationTarget, kind string) er
 	e = r.Delete(ctx, in.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}})
 	if e != nil {
 		if apierrors.IsConflict(e) {
-			return core.Error("conflict", "resource changed; refresh uid and resource_version and retry")
+			return core.RejectedMutation(core.Error("conflict", "resource changed; refresh uid and resource_version and retry"))
 		}
-		return kubeError(e)
+		return kubeMutationError(e)
 	}
 	return nil
 }
@@ -241,16 +277,16 @@ func (s *service) nodeCordon(ctx context.Context, in NodeCordonInput) (mutationR
 	}
 	u, e := r.Get(ctx, in.Name, metav1.GetOptions{})
 	if e != nil {
-		return mutationResult{}, kubeError(e)
+		return mutationResult{}, kubeMutationError(e)
 	}
 	if e = checkCurrent(u, in.ResourceVersion, ""); e != nil {
 		return mutationResult{}, e
 	}
-	patch := []map[string]any{{"op": "test", "path": "/metadata/resourceVersion", "value": in.ResourceVersion}, {"op": "replace", "path": "/spec/unschedulable", "value": in.Unschedulable}}
+	patch := []map[string]any{{"op": "test", "path": "/metadata/resourceVersion", "value": in.ResourceVersion}, {"op": "add", "path": "/spec/unschedulable", "value": in.Unschedulable}}
 	b, _ := json.Marshal(patch)
 	v, e := r.Patch(ctx, in.Name, types.JSONPatchType, b, metav1.PatchOptions{})
 	if e != nil {
-		return mutationResult{}, kubeError(e)
+		return mutationResult{}, kubeMutationError(e)
 	}
 	return mutationResult{Kind: "Node", Name: v.GetName(), UID: string(v.GetUID()), ResourceVersion: v.GetResourceVersion()}, nil
 }
@@ -260,4 +296,13 @@ func validMutationName(name string) error {
 		return core.Invalid("invalid Kubernetes resource name")
 	}
 	return nil
+}
+
+func kubeMutationError(e error) error {
+	var status apierrors.APIStatus
+	safe := kubeError(e)
+	if errors.As(e, &status) && status.Status().Code >= 400 && status.Status().Code < 500 && status.Status().Code != 408 {
+		return core.RejectedMutation(safe)
+	}
+	return safe
 }

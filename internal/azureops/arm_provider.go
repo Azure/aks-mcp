@@ -132,13 +132,13 @@ func (p *ARMProvider) GetCluster(ctx context.Context, i TargetInput) (ClusterSum
 		return ClusterSummary{}, e
 	}
 	var v struct {
-		ID, Location string
-		Properties   struct{ ProvisioningState, KubernetesVersion, NodeResourceGroup *string }
+		ID, Location, ETag string
+		Properties         struct{ ProvisioningState, KubernetesVersion, NodeResourceGroup *string }
 	}
 	if e = p.get(ctx, t.ResourceID, &v); e != nil {
 		return ClusterSummary{}, e
 	}
-	o := ClusterSummary{Alias: i.Cluster, ResourceID: t.ResourceID, Name: t.Name, Location: v.Location}
+	o := ClusterSummary{Alias: i.Cluster, ResourceID: t.ResourceID, Name: t.Name, Location: v.Location, ETag: v.ETag}
 	o.ProvisioningState = ptr(v.Properties.ProvisioningState)
 	o.KubernetesVersion = ptr(v.Properties.KubernetesVersion)
 	o.NodeResourceGroup = ptr(v.Properties.NodeResourceGroup)
@@ -152,18 +152,18 @@ func (p *ARMProvider) ListNodePools(ctx context.Context, i TargetInput, pg Pagin
 	var v struct {
 		NextLink string `json:"nextLink"`
 		Value    []struct {
-			Name       string
+			Name, ETag string
 			Properties struct {
-				Mode, VMSize, ProvisioningState, OrchestratorVersion *string
-				Count                                                *int32
-				NodeLabels                                           map[string]string
+				ETag, Mode, VMSize, ProvisioningState, OrchestratorVersion *string
+				Count                                                      *int32
+				NodeLabels                                                 map[string]string
 			}
 		}
 	}
 	e = p.get(ctx, t.ResourceID+"/agentPools", &v)
 	o := Page[NodePoolSummary]{}
 	for _, x := range v.Value {
-		o.Items = append(o.Items, NodePoolSummary{Name: x.Name, Mode: ptr(x.Properties.Mode), VMSize: ptr(x.Properties.VMSize), Count: val(x.Properties.Count), ProvisioningState: ptr(x.Properties.ProvisioningState), OrchestratorVersion: ptr(x.Properties.OrchestratorVersion), NodeLabels: x.Properties.NodeLabels})
+		o.Items = append(o.Items, NodePoolSummary{ETag: ptr(x.Properties.ETag), Name: x.Name, Mode: ptr(x.Properties.Mode), VMSize: ptr(x.Properties.VMSize), Count: val(x.Properties.Count), ProvisioningState: ptr(x.Properties.ProvisioningState), OrchestratorVersion: ptr(x.Properties.OrchestratorVersion), NodeLabels: x.Properties.NodeLabels})
 	}
 	o.Partial = v.NextLink != ""
 	return o, e
@@ -178,17 +178,17 @@ func (p *ARMProvider) GetNodePool(ctx context.Context, i NodePoolInput) (NodePoo
 		return NodePoolSummary{}, e
 	}
 	var x struct {
-		Name       string
+		Name, ETag string
 		Properties struct {
-			Mode, VMSize, ProvisioningState, OrchestratorVersion *string
-			Count                                                *int32
-			NodeLabels                                           map[string]string
+			ETag, Mode, VMSize, ProvisioningState, OrchestratorVersion *string
+			Count                                                      *int32
+			NodeLabels                                                 map[string]string
 		}
 	}
 	if e = p.get(ctx, path, &x); e != nil {
 		return NodePoolSummary{}, e
 	}
-	return NodePoolSummary{Name: x.Name, Mode: ptr(x.Properties.Mode), VMSize: ptr(x.Properties.VMSize), Count: val(x.Properties.Count), ProvisioningState: ptr(x.Properties.ProvisioningState), OrchestratorVersion: ptr(x.Properties.OrchestratorVersion), NodeLabels: x.Properties.NodeLabels}, nil
+	return NodePoolSummary{ETag: ptr(x.Properties.ETag), Name: x.Name, Mode: ptr(x.Properties.Mode), VMSize: ptr(x.Properties.VMSize), Count: val(x.Properties.Count), ProvisioningState: ptr(x.Properties.ProvisioningState), OrchestratorVersion: ptr(x.Properties.OrchestratorVersion), NodeLabels: x.Properties.NodeLabels}, nil
 }
 func (p *ARMProvider) GetNodePoolCompute(ctx context.Context, i ComputeInput, pg Pagination) (Page[ComputeSummary], error) {
 	out := Page[ComputeSummary]{Items: []ComputeSummary{}}
@@ -216,7 +216,7 @@ func (p *ARMProvider) GetNodePoolCompute(ctx context.Context, i ComputeInput, pg
 	var list struct {
 		NextLink string
 		Value    []struct {
-			Name       string
+			Name, ETag string
 			Tags       map[string]string
 			SKU        struct{ Name string }
 			Properties struct{ ProvisioningState string }
@@ -300,13 +300,13 @@ func (p *ARMProvider) GetFleet(ctx context.Context, i FleetInput) (FleetSummary,
 		return FleetSummary{}, e
 	}
 	var v struct {
-		Location   string
-		Properties struct{ ProvisioningState *string }
+		Location, ETag string
+		Properties     struct{ ProvisioningState *string }
 	}
 	if e = p.get(ctx, t.ResourceID, &v); e != nil {
 		return FleetSummary{}, e
 	}
-	return FleetSummary{Alias: i.Fleet, ResourceID: t.ResourceID, Name: t.Name, Location: v.Location, ProvisioningState: ptr(v.Properties.ProvisioningState)}, nil
+	return FleetSummary{Alias: i.Fleet, ResourceID: t.ResourceID, Name: t.Name, ETag: v.ETag, Location: v.Location, ProvisioningState: ptr(v.Properties.ProvisioningState)}, nil
 }
 func (p *ARMProvider) ListFleetMembers(ctx context.Context, i FleetInput, pg Pagination) (Page[FleetMemberSummary], error) {
 	t, e := p.fleet(i.Fleet)
@@ -316,14 +316,14 @@ func (p *ARMProvider) ListFleetMembers(ctx context.Context, i FleetInput, pg Pag
 	var v struct {
 		NextLink string `json:"nextLink"`
 		Value    []struct {
-			Name, ID   string
-			Properties struct{ ProvisioningState, ClusterResourceID, Group *string }
+			Name, ID, ETag string
+			Properties     struct{ ProvisioningState, ClusterResourceID, Group *string }
 		}
 	}
 	e = p.get(ctx, t.ResourceID+"/members", &v)
 	o := Page[FleetMemberSummary]{}
 	for _, x := range v.Value {
-		o.Items = append(o.Items, FleetMemberSummary{Name: x.Name, ClusterResourceID: ptr(x.Properties.ClusterResourceID), Group: ptr(x.Properties.Group), ProvisioningState: ptr(x.Properties.ProvisioningState)})
+		o.Items = append(o.Items, FleetMemberSummary{ETag: x.ETag, Name: x.Name, ClusterResourceID: ptr(x.Properties.ClusterResourceID), Group: ptr(x.Properties.Group), ProvisioningState: ptr(x.Properties.ProvisioningState)})
 	}
 	o.Partial = v.NextLink != ""
 	return o, e
@@ -338,17 +338,17 @@ func (p *ARMProvider) GetFleetMember(ctx context.Context, i FleetMemberInput) (F
 		return FleetMemberSummary{}, e
 	}
 	var x struct {
-		Name       string
+		Name, ETag string
 		Properties struct{ ProvisioningState, ClusterResourceID, Group *string }
 	}
 	if e = p.get(ctx, path, &x); e != nil {
 		return FleetMemberSummary{}, e
 	}
-	return FleetMemberSummary{Name: x.Name, ClusterResourceID: ptr(x.Properties.ClusterResourceID), Group: ptr(x.Properties.Group), ProvisioningState: ptr(x.Properties.ProvisioningState)}, nil
+	return FleetMemberSummary{ETag: x.ETag, Name: x.Name, ClusterResourceID: ptr(x.Properties.ClusterResourceID), Group: ptr(x.Properties.Group), ProvisioningState: ptr(x.Properties.ProvisioningState)}, nil
 }
 
 type updateRunWire struct {
-	Name       string
+	Name, ETag string
 	Properties struct {
 		UpdateStrategyID string `json:"updateStrategyId"`
 		Status           struct {
@@ -358,7 +358,7 @@ type updateRunWire struct {
 }
 
 func updateRunView(v updateRunWire) UpdateRunSummary {
-	return UpdateRunSummary{Name: v.Name, State: v.Properties.Status.Status.State, StartedAt: v.Properties.Status.Status.StartTime, CompletedAt: v.Properties.Status.Status.CompletedTime, UpdateStrategy: v.Properties.UpdateStrategyID}
+	return UpdateRunSummary{ETag: v.ETag, Name: v.Name, State: v.Properties.Status.Status.State, StartedAt: v.Properties.Status.Status.StartTime, CompletedAt: v.Properties.Status.Status.CompletedTime, UpdateStrategy: v.Properties.UpdateStrategyID}
 }
 func (p *ARMProvider) ListUpdateRuns(ctx context.Context, i FleetInput, pg Pagination) (Page[UpdateRunSummary], error) {
 	t, e := p.fleet(i.Fleet)
@@ -395,7 +395,7 @@ func (p *ARMProvider) GetUpdateRun(ctx context.Context, i FleetUpdateRunInput) (
 }
 
 type updateStrategyWire struct {
-	Name       string
+	Name, ETag string
 	Properties struct {
 		ProvisioningState string
 		Strategy          struct{ Stages []struct{ Name string } }
@@ -403,7 +403,7 @@ type updateStrategyWire struct {
 }
 
 func updateStrategyView(v updateStrategyWire) UpdateStrategySummary {
-	return UpdateStrategySummary{Name: v.Name, ProvisioningState: v.Properties.ProvisioningState, Stages: len(v.Properties.Strategy.Stages)}
+	return UpdateStrategySummary{ETag: v.ETag, Name: v.Name, ProvisioningState: v.Properties.ProvisioningState, Stages: len(v.Properties.Strategy.Stages)}
 }
 func (p *ARMProvider) ListUpdateStrategies(ctx context.Context, i FleetInput, pg Pagination) (Page[UpdateStrategySummary], error) {
 	t, e := p.fleet(i.Fleet)

@@ -21,7 +21,7 @@ func (p *ARMProvider) placementClient(alias string) (dynamic.ResourceInterface, 
 		return nil, e
 	}
 	if !t.AllowClusterScoped {
-		return nil, core.Error("scope_denied", "Fleet cluster-scoped reads are disabled")
+		return nil, core.Error("scope_denied", "Fleet cluster-scoped operations are disabled")
 	}
 	if t.KubeContext == "" || p.hub == nil {
 		return nil, core.Error("capability_unavailable", "Fleet hub context is not configured")
@@ -108,8 +108,9 @@ func (p *ARMProvider) GetPlacement(ctx context.Context, i PlacementInput) (Place
 	}
 	return placementSummary(v), nil
 }
+
 func placementSummary(x *unstructured.Unstructured) PlacementSummary {
-	out := PlacementSummary{Name: x.GetName()}
+	out := PlacementSummary{Name: x.GetName(), UID: string(x.GetUID()), ResourceVersion: x.GetResourceVersion()}
 	conditions, _, _ := unstructured.NestedSlice(x.Object, "status", "conditions")
 	for _, raw := range conditions {
 		m, _ := raw.(map[string]any)

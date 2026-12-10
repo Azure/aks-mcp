@@ -90,18 +90,18 @@ func TestTelemetryRoleIsolationAndRealTables(t *testing.T) {
 		return table([]string{"timestamp", "name", "duration", "success", "cloud_RoleName", "operation_Id"}, []any{when, "allowed", 12.5, true, "web", "op"}, []any{when, "foreign", 50.0, true, "other-role", "op"})
 	})
 	input := ApplicationTelemetryInput{Cluster: "c", Application: "app", Template: TelemetryRequests, RoleName: "other-role"}
-	if _, e := telemetry(core.WithBudget(context.Background(), "telemetry"), rt, testCredential{}, input); e == nil || *calls != 0 {
+	if _, e := telemetry(core.WithBudget(context.Background(), "aks_app_telemetry_get"), rt, testCredential{}, input); e == nil || *calls != 0 {
 		t.Fatal("out-of-scope role reached provider", e, *calls)
 	}
 	input.RoleName = ""
 	input.MaxRecords = 1
-	result, e := telemetry(core.WithBudget(context.Background(), "telemetry"), rt, testCredential{}, input)
+	result, e := telemetry(core.WithBudget(context.Background(), "aks_app_telemetry_get"), rt, testCredential{}, input)
 	if e != nil || len(result.Items) != 1 || result.Items[0].Name != "allowed" || result.Items[0].DurationMS != 12.5 {
 		t.Fatal(result, e)
 	}
 	bad := 0
 	input.MinimumSeverity = &bad
-	if _, e = telemetry(core.WithBudget(context.Background(), "telemetry"), rt, testCredential{}, input); e == nil || *calls != 2 {
+	if _, e = telemetry(core.WithBudget(context.Background(), "aks_app_telemetry_get"), rt, testCredential{}, input); e == nil || *calls != 2 {
 		t.Fatal("template-inapplicable severity accepted")
 	}
 }
@@ -154,7 +154,7 @@ func TestControlPlaneSelectsEnabledDestinationAndProjectsAudit(t *testing.T) {
 			return table([]string{"TimeGenerated", "Level", "Message"}, []any{when, "", "get pods/example status=200"})
 		}
 	})
-	out, e := controlPlane(core.WithBudget(context.Background(), "logs"), rt, testCredential{}, ControlPlaneInput{Cluster: "c", Category: "kube-audit", DiagnosticSetting: "audit"})
+	out, e := controlPlane(core.WithBudget(context.Background(), "aks_control_plane_logs_get"), rt, testCredential{}, ControlPlaneInput{Cluster: "c", Category: "kube-audit", DiagnosticSetting: "audit"})
 	if e != nil || len(out.Items) != 1 || out.Items[0].Message != "get pods/example status=200" || count != 3 {
 		t.Fatal(out, e, count)
 	}
@@ -164,7 +164,7 @@ func TestControlPlaneRejectsAmbiguousDestinations(t *testing.T) {
 	calls := fakeAPI(t, func(r *http.Request) any {
 		return wire(t, `{"value":[{"name":"one","properties":{"workspaceId":"w","logs":[{"enabled":true,"categoryGroup":"allLogs"}]}},{"name":"two","properties":{"workspaceId":"w","logs":[{"enabled":true,"categoryGroup":"allLogs"}]}}]}`)
 	})
-	_, e := controlPlane(core.WithBudget(context.Background(), "logs"), rt, testCredential{}, ControlPlaneInput{Cluster: "c", Category: "kube-apiserver"})
+	_, e := controlPlane(core.WithBudget(context.Background(), "aks_control_plane_logs_get"), rt, testCredential{}, ControlPlaneInput{Cluster: "c", Category: "kube-apiserver"})
 	if e == nil || !strings.Contains(e.Error(), "diagnostic_setting") || *calls != 1 {
 		t.Fatal(e, *calls)
 	}

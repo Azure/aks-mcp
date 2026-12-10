@@ -1,6 +1,6 @@
 # AKS-MCP
 
-AKS-MCP provides bounded, read-only AKS diagnostics to a local MCP client. It uses
+AKS-MCP provides bounded AKS diagnostics and scoped management to a local MCP client. It uses
 Azure APIs and Kubernetes client-go directly rather than accepting CLI commands.
 
 ## Configure and run
@@ -28,24 +28,33 @@ credential plugin is trusted local authentication configuration, never a tool ar
 The service does not log in, change accounts/contexts, or retrieve credentials for clients.
 
 The server is local, single-user, and stdio-only. Azure/Kubernetes RBAC still controls
-the authenticated identity. Run it with the least privileges needed for diagnosis.
+the authenticated identity. Run it with the least privileges needed for the enabled actions.
 This service is not a sandbox against someone controlling its process or configuration.
 Logs can contain sensitive workload data; namespace access includes access to that data.
 
 ## Tools
 
-There are 33 reviewed tools. The default `aks`, `kubernetes`, and `monitor` toolsets
-expose 18 tools. Enable `advisor`, `detectors`, or `fleet` explicitly using `toolsets`
-in the configuration or `--toolsets aks,kubernetes,monitor,advisor`.
+There are at most 16 domain tools. The default `aks`, `kubernetes`, and `monitor`
+toolsets expose 7 readonly tools, 9 with `readwrite`, or 11 with `admin`. With all
+six toolsets enabled, the corresponding counts are 10, 13 and 16.
 
-See the [design and full tool catalog](docs/design/aks-mcp-vnext.md) for all tool names,
-required/optional parameters, default values, result contracts, and security limits.
+Start with `aks_targets`, then select a configured alias. Use actions such as
+`aks_inspect(action=cluster_get)`, `k8s_inspect(action=resources_list)` and
+`aks_monitor(action=control_plane_logs_get)`. `k8s_logs` and `aks_app_telemetry`
+are single-operation tools. Enable `advisor`, `detectors` or `fleet` explicitly.
 
-Start with `aks_targets_list`, then select a configured alias. Common workflows use
-`aks_cluster_get`, `aks_nodepools_list`, `k8s_resources_list`, `k8s_events_list`,
-`k8s_pod_logs_get`, and `aks_control_plane_logs_get`. Two built-in prompts help identify
-a target and investigate cluster health. Unsupported capabilities fail explicitly;
-there is no CLI or remote-shell fallback.
+Readonly is the default. Restore fixed writes with `--access-level readwrite` or
+lifecycle management with `--access-level admin`; target-level ceilings can reduce
+permissions. Every mutation requires a UUID `request_id`; `dry_run=true` previews
+without sending a write. Creation and image changes use administrator-configured
+profiles; [examples/management.json](examples/management.json) shows the startup configuration. A private durable ledger prevents replay from dispatching duplicate
+writes, and inspect tools expose asynchronous operation status.
+
+See the [management design and full action catalog](docs/design/scoped-management.md)
+for parameters, profiles, concurrency guarantees, persistence and the migration
+from the previous 33 names. The [initial diagnostic catalog](docs/design/aks-mcp-vnext.md)
+documents existing read DTOs and parameter limits. Two built-in prompts help identify
+a target and investigate cluster health.
 
 Each call has a 60-second deadline, bounded provider requests and results, and scoped
 pagination. Unknown arguments are rejected. Tool output is projected diagnostic data,
@@ -61,8 +70,8 @@ component flags with `--toolsets` and explicit target configuration.
   have been removed.
 - Arbitrary KQL, REST, manifests, pod exec/cp, credential export, remote-shell node log
   collection, and Inspektor Gadget operations are not available.
-- Only `--access-level readonly` is accepted for compatibility. `readwrite` and `admin`
-  are unsupported; they do not enable hidden operations.
+- `readwrite` and `admin` enable fixed, reviewed actions. They do not restore arbitrary
+  commands, manifests, credentials or dynamically registered targets.
 - Clients can continue using supported older MCP protocol revisions. Old tool names
   and arguments are not translated.
 

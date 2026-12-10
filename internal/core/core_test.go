@@ -141,7 +141,7 @@ func TestTypedProtocolValidation(t *testing.T) {
 			}
 			invalid := []map[string]any{{"cluster": "prod", "args": "--token bad"}, {"cluster": "unknown"}, {"cluster": "prod", "page_size": 0}, {"cluster": "prod", "nested": map[string]any{"name": "x", "command": "exec"}}}
 			for _, input := range invalid {
-				r, e := cs.CallTool(ctx, &mcp.CallToolParams{Name: "aks_cluster_get", Arguments: input})
+				r, e := cs.CallTool(ctx, &mcp.CallToolParams{Name: "aks_inspect", Arguments: withAction(input, "cluster_get")})
 				if e == nil && !r.IsError {
 					t.Fatalf("accepted invalid input %v", input)
 				}
@@ -149,7 +149,7 @@ func TestTypedProtocolValidation(t *testing.T) {
 			if calls != 0 {
 				t.Fatalf("rejected inputs reached provider %d times", calls)
 			}
-			r, e := cs.CallTool(ctx, &mcp.CallToolParams{Name: "aks_cluster_get", Arguments: map[string]any{"cluster": "prod", "page_size": 3}})
+			r, e := cs.CallTool(ctx, &mcp.CallToolParams{Name: "aks_inspect", Arguments: map[string]any{"action": "cluster_get", "cluster": "prod", "page_size": 3}})
 			if e != nil || r.IsError || r.StructuredContent == nil || calls != 1 {
 				t.Fatal(r, e, calls)
 			}
@@ -161,4 +161,12 @@ func TestProviderErrorSanitization(t *testing.T) {
 	if strings.Contains(e.Error(), "very-secret") {
 		t.Fatal("provider secret leaked")
 	}
+}
+
+func withAction(in map[string]any, action string) map[string]any {
+	out := map[string]any{"action": action}
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }

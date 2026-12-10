@@ -14,6 +14,7 @@ import (
 )
 
 type ClusterTarget struct {
+	AccessLevel        string   `json:"access_level,omitempty"`
 	ResourceID         string   `json:"resource_id"`
 	KubeContext        string   `json:"kube_context,omitempty"`
 	Namespaces         []string `json:"namespaces,omitempty"`
@@ -24,6 +25,7 @@ type ClusterTarget struct {
 	Name               string   `json:"-"`
 }
 type FleetTarget struct {
+	AccessLevel        string `json:"access_level,omitempty"`
 	ResourceID         string `json:"resource_id"`
 	KubeContext        string `json:"kube_context,omitempty"`
 	AllowClusterScoped bool   `json:"allow_cluster_scoped,omitempty"`
@@ -37,6 +39,9 @@ type ApplicationTarget struct {
 	Roles      []string `json:"roles"`
 }
 type Settings struct {
+	AccessLevel    string                       `json:"access_level,omitempty"`
+	StateDir       string                       `json:"state_dir,omitempty"`
+	Profiles       map[string]Profile           `json:"profiles,omitempty"`
 	Toolsets       []string                     `json:"toolsets,omitempty"`
 	Kubeconfig     string                       `json:"kubeconfig,omitempty"`
 	Subscriptions  map[string]string            `json:"subscriptions,omitempty"`
@@ -69,6 +74,12 @@ func LoadSettings(path string) (Settings, error) {
 	return c, c.Normalize()
 }
 func (c *Settings) Normalize() error {
+	if c.AccessLevel == "" {
+		c.AccessLevel = "readonly"
+	}
+	if accessRank(c.AccessLevel) < 0 {
+		return fmt.Errorf("access_level must be readonly, readwrite, or admin")
+	}
 	if len(c.Toolsets) == 0 {
 		c.Toolsets = []string{"aks", "kubernetes", "monitor"}
 	}
@@ -89,6 +100,9 @@ func (c *Settings) Normalize() error {
 		}
 	}
 	for a, t := range c.Clusters {
+		if t.AccessLevel != "" && accessRank(t.AccessLevel) < 0 {
+			return fmt.Errorf("invalid access_level for cluster %q", a)
+		}
 		if !aliasPattern.MatchString(a) {
 			return fmt.Errorf("invalid cluster alias %q", a)
 		}
@@ -116,6 +130,9 @@ func (c *Settings) Normalize() error {
 		c.Clusters[a] = t
 	}
 	for a, t := range c.Fleets {
+		if t.AccessLevel != "" && accessRank(t.AccessLevel) < 0 {
+			return fmt.Errorf("invalid access_level for fleet %q", a)
+		}
 		if !aliasPattern.MatchString(a) {
 			return fmt.Errorf("invalid fleet alias %q", a)
 		}
@@ -147,7 +164,7 @@ func (c *Settings) Normalize() error {
 			return fmt.Errorf("application %s needs 1..16 permitted roles", a)
 		}
 	}
-	return nil
+	return c.validateProfiles()
 }
 func parseID(s, want string) (*arm.ResourceID, error) {
 	if strings.ContainsAny(s, "?#\\\r\n") || strings.Contains(s, "..") || strings.Contains(s, "%") {
