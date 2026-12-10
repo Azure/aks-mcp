@@ -73,17 +73,19 @@ type Condition struct {
 	Message string `json:"message,omitempty"`
 }
 type ResourceView struct {
-	Kind        string      `json:"kind"`
-	Name        string      `json:"name"`
-	Namespace   string      `json:"namespace,omitempty"`
-	Phase       string      `json:"phase,omitempty"`
-	Ready       int64       `json:"ready,omitempty"`
-	Desired     int64       `json:"desired,omitempty"`
-	Images      []string    `json:"images,omitempty"`
-	Conditions  []Condition `json:"conditions,omitempty"`
-	ServiceType string      `json:"service_type,omitempty"`
-	ClusterIP   string      `json:"cluster_ip,omitempty"`
-	Volume      string      `json:"volume,omitempty"`
+	Kind            string      `json:"kind"`
+	Name            string      `json:"name"`
+	Namespace       string      `json:"namespace,omitempty"`
+	UID             string      `json:"uid,omitempty"`
+	ResourceVersion string      `json:"resource_version,omitempty"`
+	Phase           string      `json:"phase,omitempty"`
+	Ready           int64       `json:"ready,omitempty"`
+	Desired         int64       `json:"desired,omitempty"`
+	Images          []string    `json:"images,omitempty"`
+	Conditions      []Condition `json:"conditions,omitempty"`
+	ServiceType     string      `json:"service_type,omitempty"`
+	ClusterIP       string      `json:"cluster_ip,omitempty"`
+	Volume          string      `json:"volume,omitempty"`
 }
 type EventView struct {
 	Name          string          `json:"name"`
@@ -365,7 +367,7 @@ func number(u map[string]any, path ...string) int64 {
 	return v
 }
 func project(u unstructured.Unstructured, kind string) ResourceView {
-	v := ResourceView{Kind: kind, Name: u.GetName(), Namespace: u.GetNamespace(), Phase: text(u.Object, "status", "phase"), Ready: number(u.Object, "status", "readyReplicas"), Desired: number(u.Object, "spec", "replicas")}
+	v := ResourceView{Kind: kind, Name: u.GetName(), Namespace: u.GetNamespace(), UID: string(u.GetUID()), ResourceVersion: u.GetResourceVersion(), Phase: text(u.Object, "status", "phase"), Ready: number(u.Object, "status", "readyReplicas"), Desired: number(u.Object, "spec", "replicas")}
 	if kind == "DaemonSet" {
 		v.Ready = number(u.Object, "status", "numberReady")
 		v.Desired = number(u.Object, "status", "desiredNumberScheduled")
