@@ -138,3 +138,19 @@ func (r *Runtime) ProfileSummaries(target string, fleet bool) []ProfileSummary {
 	}
 	return out
 }
+
+// RequireTargetAccess adds a stricter permission for a capability inside an action.
+func (r *Runtime) RequireTargetAccess(target, minimum string) error {
+	t, err := r.Target(target)
+	if err != nil {
+		return err
+	}
+	level := accessRank(r.settings.AccessLevel)
+	if t.AccessLevel != "" {
+		level = min(level, accessRank(t.AccessLevel))
+	}
+	if accessRank(minimum) < 0 || level < accessRank(minimum) {
+		return Error("scope_denied", "capability exceeds the configured access level")
+	}
+	return nil
+}

@@ -218,6 +218,8 @@ func (r *Runtime) OperationStatus(ctx context.Context, domain, target, operation
 		statusOperation = "aks_operation_status"
 	case "fleet":
 		statusOperation = "aks_fleet_operation_status"
+	case "gadget":
+		statusOperation = "gadget_operation_status"
 	case "kubernetes":
 		statusOperation = "k8s_operation_status"
 	default:

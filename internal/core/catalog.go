@@ -5,6 +5,17 @@ package core
 type OperationSpec struct{ Tool, Action, Toolset, Access string }
 
 var Operations = map[string]OperationSpec{
+	"gadget_catalog":          {"inspektor_gadget_observability", "catalog", "gadget", "readonly"},
+	"gadget_is_deployed":      {"inspektor_gadget_observability", "is_deployed", "gadget", "readonly"},
+	"gadget_list_gadgets":     {"inspektor_gadget_observability", "list_gadgets", "gadget", "readonly"},
+	"gadget_get_results":      {"inspektor_gadget_observability", "get_results", "gadget", "readonly"},
+	"gadget_operation_status": {"inspektor_gadget_observability", "operation_status", "gadget", "readonly"},
+	"gadget_run":              {"inspektor_gadget_observability", "run", "gadget", "readwrite"},
+	"gadget_start":            {"inspektor_gadget_observability", "start", "gadget", "readwrite"},
+	"gadget_stop":             {"inspektor_gadget_observability", "stop", "gadget", "readwrite"},
+	"gadget_deploy":           {"inspektor_gadget_observability", "deploy", "gadget", "admin"},
+	"gadget_undeploy":         {"inspektor_gadget_observability", "undeploy", "gadget", "admin"},
+
 	"aks_targets_list":                 {"aks_targets", "cluster", "aks", "readonly"},
 	"aks_fleets_list":                  {"aks_targets", "fleet", "fleet", "readonly"},
 	"aks_cluster_get":                  {"aks_inspect", "cluster_get", "aks", "readonly"},
@@ -75,6 +86,7 @@ var Operations = map[string]OperationSpec{
 
 // Catalog contains public names only. Authorization uses the individual operation.
 var Catalog = map[string]string{
-	"aks_targets": "aks", "aks_inspect": "aks", "k8s_inspect": "kubernetes", "k8s_logs": "kubernetes", "aks_metrics": "monitor", "aks_monitor": "monitor", "aks_app_telemetry": "monitor", "aks_advisor": "advisor", "aks_detectors": "detectors", "aks_fleet_inspect": "fleet",
+	"inspektor_gadget_observability": "gadget",
+	"aks_targets":                    "aks", "aks_inspect": "aks", "k8s_inspect": "kubernetes", "k8s_logs": "kubernetes", "aks_metrics": "monitor", "aks_monitor": "monitor", "aks_app_telemetry": "monitor", "aks_advisor": "advisor", "aks_detectors": "detectors", "aks_fleet_inspect": "fleet",
 	"aks_modify": "aks", "k8s_modify": "kubernetes", "aks_fleet_modify": "fleet", "aks_admin": "aks", "k8s_admin": "kubernetes", "aks_fleet_admin": "fleet",
 }

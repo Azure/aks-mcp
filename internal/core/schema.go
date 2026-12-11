@@ -10,6 +10,7 @@ import (
 // domain handlers. A caller cannot turn a resource kind into an API path.
 func operationSchema(s *jsonschema.Schema, name string) {
 	enums := map[string][]string{
+		"gadget_name":   {"observe_dns", "observe_tcp", "observe_file_open", "observe_process_execution", "observe_signal", "observe_system_calls", "top_file", "top_tcp", "top_blockio", "profile_blockio", "tcpdump"},
 		"metric_target": {"cluster", "nodepool_vmss"},
 		"aggregations":  {"Average", "Minimum", "Maximum", "Total", "Count"},
 		"interval":      {"PT1M", "PT5M", "PT15M", "PT30M", "PT1H"},
@@ -39,6 +40,15 @@ func operationSchema(s *jsonschema.Schema, name string) {
 			p.MinLength = ptr(1)
 			p.MaxLength = ptr(50)
 			p.Pattern = `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+		}
+	}
+	if name == "gadget_run" || name == "gadget_start" {
+		if p := s.Properties["duration_seconds"]; p != nil {
+			p.Minimum = fptr(1)
+			p.Maximum = fptr(300)
+			if name == "gadget_run" {
+				p.Maximum = fptr(30)
+			}
 		}
 	}
 	switch name {

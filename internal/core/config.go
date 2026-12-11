@@ -13,17 +13,25 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
 )
 
+// GadgetSettings explicitly authorizes bounded eBPF observation for one target.
+type GadgetSettings struct {
+	RuntimeNamespace     string `json:"runtime_namespace,omitempty"`
+	ImageVersion         string `json:"image_version,omitempty"`
+	AllowNodeObservation bool   `json:"allow_node_observation,omitempty"`
+}
+
 type ClusterTarget struct {
-	AccessLevel          string   `json:"access_level,omitempty"`
-	ResourceID           string   `json:"resource_id"`
-	KubeContext          string   `json:"kube_context,omitempty"`
-	KubernetesConnection string   `json:"kubernetes_connection,omitempty"`
-	Namespaces           []string `json:"namespaces,omitempty"`
-	DefaultNamespace     string   `json:"default_namespace,omitempty"`
-	AllowClusterScoped   bool     `json:"allow_cluster_scoped,omitempty"`
-	SubscriptionID       string   `json:"-"`
-	ResourceGroup        string   `json:"-"`
-	Name                 string   `json:"-"`
+	Gadget               *GadgetSettings `json:"gadget,omitempty"`
+	AccessLevel          string          `json:"access_level,omitempty"`
+	ResourceID           string          `json:"resource_id"`
+	KubeContext          string          `json:"kube_context,omitempty"`
+	KubernetesConnection string          `json:"kubernetes_connection,omitempty"`
+	Namespaces           []string        `json:"namespaces,omitempty"`
+	DefaultNamespace     string          `json:"default_namespace,omitempty"`
+	AllowClusterScoped   bool            `json:"allow_cluster_scoped,omitempty"`
+	SubscriptionID       string          `json:"-"`
+	ResourceGroup        string          `json:"-"`
+	Name                 string          `json:"-"`
 }
 
 // KubernetesMode preserves explicit local contexts and otherwise connects to the
@@ -99,7 +107,7 @@ func (c *Settings) Normalize() error {
 		c.Toolsets = []string{"aks", "kubernetes", "monitor"}
 	}
 	for _, s := range c.Toolsets {
-		if !slices.Contains([]string{"aks", "kubernetes", "monitor", "advisor", "detectors", "fleet"}, s) {
+		if !slices.Contains([]string{"aks", "kubernetes", "monitor", "advisor", "detectors", "fleet", "gadget"}, s) {
 			return fmt.Errorf("unknown toolset %q", s)
 		}
 	}
@@ -115,6 +123,22 @@ func (c *Settings) Normalize() error {
 		}
 	}
 	for a, t := range c.Clusters {
+		if t.Gadget != nil {
+			g := *t.Gadget
+			if g.RuntimeNamespace == "" {
+				g.RuntimeNamespace = "gadget"
+			}
+			if g.ImageVersion == "" {
+				g.ImageVersion = "v0.50.1"
+			}
+			if !namespacePattern.MatchString(g.RuntimeNamespace) || !gadgetVersionPattern.MatchString(g.ImageVersion) {
+				return fmt.Errorf("invalid gadget settings for cluster %q", a)
+			}
+			if g.AllowNodeObservation && !t.AllowClusterScoped {
+				return fmt.Errorf("node observation requires allow_cluster_scoped for cluster %q", a)
+			}
+			t.Gadget = &g
+		}
 		switch t.KubernetesMode() {
 		case "aks":
 			if t.KubeContext != "" {
@@ -209,3 +233,5 @@ func parseID(s, want string) (*arm.ResourceID, error) {
 }
 
 var namespacePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
+
+var gadgetVersionPattern = regexp.MustCompile(`^v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$`)

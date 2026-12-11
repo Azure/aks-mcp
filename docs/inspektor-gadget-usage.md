@@ -1,8 +1,108 @@
-# Inspektor Gadget migration
+# Inspektor Gadget
 
-Inspektor Gadget deployment, removal and privileged collection are not part of the
-read-only vNext release. There is no flag or confirmation parameter that restores
-these operations. Existing installations are not changed by AKS-MCP.
+Enable the optional `gadget` toolset and explicitly configure `gadget` on each
+permitted cluster; see [examples/gadget.json](../examples/gadget.json). This adds
+one public tool, `inspektor_gadget_observability`. Other tool counts are unchanged.
+Use `aks_targets` to discover aliases and `gadget_enabled` before selecting a
+cluster. `catalog` returns the eleven supported capture types without expanding
+the tools/list schema into eleven tools.
 
-Use the [supported diagnostic tools](design/aks-mcp-vnext.md) for scoped status, events,
-metrics and logs. Privileged observation requires a separate capability design.
+The process identity needs Azure permissions for extension management and
+Kubernetes permission to list Gadget pods and create their `pods/portforward`
+subresource. Selecting a workload pod also requires permission to read that pod.
+Azure and Kubernetes RBAC remain authoritative. Kubernetes connections use the same
+on-demand AKS connection as other tools, or the operator-configured local context.
+No CLI process, credential export, kubeconfig rewrite or server restart is needed.
+
+## Actions and parameters
+
+All calls use `action`. Parameters marked `?` are optional. Every write requires a
+UUID `request_id`; `dry_run?` defaults to false and performs preflight without a
+write or capture. Process access and the cluster's access ceiling both apply.
+
+| Action | Minimum access | Parameters besides action |
+| --- | --- | --- |
+| `catalog` | readonly | none |
+| `is_deployed` | readonly | `cluster` |
+| `list_gadgets` | readonly | `cluster` |
+| `get_results` | readonly | `cluster`, `session_id` |
+| `operation_status` | readonly | `cluster`, `operation_id` |
+| `run` | readwrite | capture parameters below, `request_id`, `dry_run?` |
+| `start` | readwrite | capture parameters below, `request_id`, `dry_run?` |
+| `stop` | readwrite | `cluster`, `session_id`, `request_id`, `dry_run?` |
+| `deploy` | admin | `cluster`, `request_id`, `dry_run?` |
+| `undeploy` | admin | `cluster`, `request_id`, `dry_run?` |
+
+Capture parameters are `cluster`, `gadget_name`, `namespace?`, `pod?`, `container?`,
+`node?`, `labels?`, `duration_seconds?`, and `max_records?`. Labels are at most 16
+`{"key":"app","value":"checkout"}` equality matches. Container requires pod.
+Omitting namespace uses the configured default, never all namespaces.
+
+`run` waits for a capture (default 10 seconds, maximum 30).
+`start` returns a session ID immediately (default 60 seconds, maximum 300).
+The client allows at most five additional seconds to receive final events and
+close streams after the requested observation time. `get_results` returns the current bounded snapshot. `list_gadgets` lists only
+sessions owned by this MCP process, with records omitted. `stop` cancels the
+session and waits for cleanup. `operation_status` reports durable mutation status;
+use `get_results` for the capture's running/completed/stopped/failed state.
+
+| gadget_name | Observation |
+| --- | --- |
+| `observe_dns` | DNS queries, responses and latency |
+| `observe_tcp` | TCP connection events |
+| `observe_file_open` | File open metadata |
+| `observe_process_execution` | Process metadata; command arguments excluded |
+| `observe_signal` | Process signals |
+| `observe_system_calls` | System call metadata; argument contents excluded |
+| `top_file` | File IO counters |
+| `top_tcp` | TCP traffic counters |
+| `tcpdump` | Packet header summary; packet payload excluded |
+| `top_blockio` | Node block IO counters; kernel support required |
+| `profile_blockio` | Node block IO latency histogram |
+
+The two node-level gadgets require effective **admin**, `allow_cluster_scoped:true`,
+and `gadget.allow_node_observation:true`. They require an explicit `node` and reject
+namespace, pod, container and label filters because these cannot isolate node IO.
+
+## Example workflow
+
+```json
+{"action":"deploy","cluster":"dev","request_id":"c89e9661-a1b5-4f36-a20c-57f559f242a2"}
+```
+
+Poll its `operation_id` with `operation_status`, then check runtime readiness before
+capturing. An existing extension is not silently overwritten by `deploy`.
+
+```json
+{"action":"start","cluster":"dev","gadget_name":"observe_dns","namespace":"app","pod":"checkout-abc","duration_seconds":60,"max_records":100,"request_id":"bfb5e6da-63c7-41b7-82d3-570e44df70de"}
+```
+
+Use the returned `mutation.session_id` for `get_results` and `stop`. Reusing the
+same request ID returns the original mutation without starting another capture.
+Use a new request ID only for a genuinely new operation.
+
+## Bounds and migration
+
+At most 16 captures run concurrently, each selecting at most four nodes. Specify a
+pod or node for larger clusters. Each capture retains at most `max_records` (default
+100, maximum 1000) and 256 KiB of projected events. Reaching a result limit stops the
+capture and sets `partial`. Upstream streams have independent message/data budgets.
+Top gadgets use a fixed one-second interval and at most 20 entries per update.
+
+Completed results expire after ten minutes; a global 64-session retention cap can
+evict older completed results sooner. Session IDs are local to this process and
+become unavailable after restart. The durable mutation ledger prevents a restart
+or replay from silently repeating a capture. Shutdown cancels and joins all workers.
+A successful start mutation means the local capture was accepted; connection or
+runtime errors subsequently appear in its capture state.
+
+Images come from fixed reviewed names under `ghcr.io/inspektor-gadget/gadget`, with an
+operator-configured version tag (`v0.50.1` by default). No `latest` fallback exists.
+The extension is installed through a fixed ARM API using the preview release train;
+its runtime version and the pinned gadget image version are separate settings.
+
+Old arbitrary `filter_params`, CLI arguments, image/endpoint overrides, raw BPF
+expressions, remote instance IDs and unbounded detached captures are not supported.
+This version exposes common workload/label/node selection; old gadget-specific
+free-form filters are not translated. Raw events are projected, and events whose
+namespace, pod, container or label scope cannot be verified are discarded.

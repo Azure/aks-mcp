@@ -8,16 +8,20 @@ import (
 	"github.com/Azure/aks-mcp/internal/azureops"
 	"github.com/Azure/aks-mcp/internal/core"
 	"github.com/Azure/aks-mcp/internal/diagnosticops"
+	"github.com/Azure/aks-mcp/internal/gadgetops"
 	"github.com/Azure/aks-mcp/internal/kubeops"
 	"github.com/Azure/aks-mcp/internal/version"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
 )
 
 type Service struct {
 	MCP     *mcp.Server
 	Runtime *core.Runtime
+	Gadgets *gadgetops.Service
 }
 
 // New creates a server without logging in, changing accounts, or contacting a cluster.
@@ -54,11 +58,40 @@ func New(settings core.Settings, credential azcore.TokenCredential) (*Service, e
 	if err = diagnosticops.Register(s, rt, credential); err != nil {
 		return nil, err
 	}
+	var gadgets *gadgetops.Service
+	if rt.Enabled("gadget") {
+		resolve := func(ctx context.Context, target core.ClusterTarget) (*rest.Config, error) {
+			switch target.KubernetesMode() {
+			case "disabled":
+				return nil, core.Error("capability_unavailable", "Kubernetes access is disabled for this target")
+			case "kubeconfig":
+				rules := clientcmd.NewDefaultClientConfigLoadingRules()
+				rules.ExplicitPath = rt.Settings().Kubeconfig
+				config, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{CurrentContext: target.KubeContext}).ClientConfig()
+				if err != nil {
+					return nil, core.Error("capability_unavailable", "configured Kubernetes context is unavailable")
+				}
+				return config, nil
+			default:
+				return aksconnection.New(credential).Config(ctx, target)
+			}
+		}
+		gadgets = gadgetops.NewService(rt, gadgetops.NewCollector(resolve), gadgetops.NewExtensionProvider(credential))
+		if err = gadgetops.Register(s, gadgets); err != nil {
+			_ = gadgets.Close()
+			return nil, err
+		}
+	}
 	registerPrompts(s, rt)
 	ok = true
-	return &Service{MCP: s, Runtime: rt}, nil
+	return &Service{MCP: s, Runtime: rt, Gadgets: gadgets}, nil
 }
-func (s *Service) Close() error                  { return s.Runtime.Close() }
+func (s *Service) Close() error {
+	if s.Gadgets != nil {
+		_ = s.Gadgets.Close()
+	}
+	return s.Runtime.Close()
+}
 func (s *Service) Run(ctx context.Context) error { return s.MCP.Run(ctx, &mcp.StdioTransport{}) }
 func registerPrompts(s *mcp.Server, rt *core.Runtime) {
 	if rt.Enabled("aks") {

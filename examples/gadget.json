@@ -1,0 +1,16 @@
+{
+  "access_level": "admin",
+  "toolsets": ["aks", "kubernetes", "gadget"],
+  "clusters": {
+    "dev": {
+      "resource_id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/aks-dev/providers/Microsoft.ContainerService/managedClusters/dev",
+      "namespaces": ["app"],
+      "default_namespace": "app",
+      "gadget": {
+        "runtime_namespace": "gadget",
+        "image_version": "v0.50.1",
+        "allow_node_observation": false
+      }
+    }
+  }
+}

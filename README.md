@@ -60,14 +60,17 @@ Logs can contain sensitive workload data; namespace access includes access to th
 
 ## Tools
 
-There are at most 16 domain tools. The default `aks`, `kubernetes`, and `monitor`
+There are at most 17 domain tools. The default `aks`, `kubernetes`, and `monitor`
 toolsets expose 7 readonly tools, 9 with `readwrite`, or 11 with `admin`. With all
-six toolsets enabled, the corresponding counts are 10, 13 and 16.
+six standard toolsets enabled, the corresponding counts are 10, 13 and 16.
+The optional `gadget` toolset adds one tool at each access level (11, 14 and 17 total).
 
 Start with `aks_targets`, then select a configured alias. Use actions such as
 `aks_inspect(action=cluster_get)`, `k8s_inspect(action=resources_list)` and
 `aks_monitor(action=control_plane_logs_get)`. `k8s_logs` and `aks_app_telemetry`
-are single-operation tools. Enable `advisor`, `detectors` or `fleet` explicitly.
+are single-operation tools. Enable `advisor`, `detectors`, `fleet` or `gadget` explicitly.
+`inspektor_gadget_observability` restores fixed Gadget actions with bounded capture
+sessions; see [Gadget setup and action parameters](docs/inspektor-gadget-usage.md).
 
 Readonly is the default. Restore fixed writes with `--access-level readwrite` or
 lifecycle management with `--access-level admin`; target-level ceilings can reduce
@@ -82,7 +85,8 @@ from the previous 33 names. The [initial diagnostic catalog](docs/design/aks-mcp
 documents existing read DTOs and parameter limits. Two built-in prompts help identify
 a target and investigate cluster health.
 
-Each call has a 60-second deadline, bounded provider requests and results, and scoped
+Each call has a maximum 60-second deadline (Gadget background sessions have a separate
+maximum five-minute lifetime), bounded provider requests and results, and scoped
 pagination. Unknown arguments are rejected. Tool output is projected diagnostic data,
 not raw Kubernetes manifests or SDK objects. Operational logs go to stderr without
 request/response bodies; `--otlp-endpoint` enables optional tracing.
@@ -95,7 +99,10 @@ component flags with `--toolsets` and explicit target configuration.
 - `call_az`, `call_kubectl`, legacy `args` tools, and generic Helm/Cilium/Hubble tools
   have been removed.
 - Arbitrary KQL, REST, manifests, pod exec/cp, credential export, remote-shell node log
-  collection, and Inspektor Gadget operations are not available.
+  collection are not available.
+- Inspektor Gadget retains its old tool name with closed action schemas. Arbitrary
+  `filter_params`, image overrides, packet filters and detached remote instances are
+  replaced by configured scope and process-owned sessions.
 - `readwrite` and `admin` enable fixed, reviewed actions. They do not restore arbitrary
   commands, manifests, credentials or dynamically registered targets.
 - Clients can continue using supported older MCP protocol revisions. Old tool names

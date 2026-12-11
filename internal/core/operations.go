@@ -42,6 +42,7 @@ type Change struct {
 }
 
 type MutationResult struct {
+	SessionID             string   `json:"session_id,omitempty"`
 	OperationID           string   `json:"operation_id"`
 	Status                string   `json:"status"`
 	Resource              string   `json:"resource,omitempty"`
@@ -386,7 +387,7 @@ func uuidCanonical(s string) string {
 	return u.String()
 }
 func validateResult(r MutationResult) error {
-	if !operationStatus[r.Status] || r.OperationID == "" || len(r.Resource) > 4096 || len(r.ConcurrencyProtection) > 128 || len(r.Changes) > 32 || (r.ErrorCode != "" && !safeCode.MatchString(r.ErrorCode)) {
+	if (r.SessionID != "" && uuidCanonical(r.SessionID) == "") || !operationStatus[r.Status] || r.OperationID == "" || len(r.Resource) > 4096 || len(r.ConcurrencyProtection) > 128 || len(r.Changes) > 32 || (r.ErrorCode != "" && !safeCode.MatchString(r.ErrorCode)) {
 		return Invalid("invalid operation result")
 	}
 	for _, c := range r.Changes {

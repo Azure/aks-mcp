@@ -14,7 +14,8 @@ manifest, URL, API version, identity or credential parameter.
 | Enabled toolsets | readonly | readwrite | admin |
 | --- | ---: | ---: | ---: |
 | Default: aks, kubernetes, monitor | 7 | 9 | 11 |
-| All six toolsets | 10 | 13 | 16 |
+| All six standard toolsets | 10 | 13 | 16 |
+| All seven, including optional gadget | 11 | 14 | 17 |
 
 `readonly` is the default. `readwrite` includes reads and fixed modifications;
 `admin` also includes the listed lifecycle operations. Configure `access_level`
@@ -23,13 +24,17 @@ in the startup JSON or override it with `--access-level`. A target's optional
 target levels. Tool annotations describe behavior; authorization is enforced
 independently for every selected action before provider access.
 
-The 16 names are:
+The 16 standard names are:
 
 | Access | Public tools |
 | --- | --- |
 | readonly | `aks_targets`, `aks_inspect`, `k8s_inspect`, `k8s_logs`, `aks_metrics`, `aks_monitor`, `aks_app_telemetry`, `aks_advisor`, `aks_detectors`, `aks_fleet_inspect` |
 | readwrite | `aks_modify`, `k8s_modify`, `aks_fleet_modify` |
 | admin | `aks_admin`, `k8s_admin`, `aks_fleet_admin` |
+
+The optional seventeenth tool is `inspektor_gadget_observability`. Its action
+permissions, arguments and session lifecycle are defined in the
+[Gadget capability design](inspektor-gadget.md).
 
 ### Read operations and migration
 

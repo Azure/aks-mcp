@@ -49,6 +49,10 @@ func (r *Runtime) Target(alias string) (ClusterTarget, error) {
 		return t, Error("target_not_configured", "unknown cluster alias")
 	}
 	t.Namespaces = slices.Clone(t.Namespaces)
+	if t.Gadget != nil {
+		g := *t.Gadget
+		t.Gadget = &g
+	}
 	return t, nil
 }
 func (r *Runtime) Fleet(alias string) (FleetTarget, error) {

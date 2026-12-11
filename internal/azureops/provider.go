@@ -29,16 +29,18 @@ type Provider interface {
 }
 
 type TargetSummary struct {
-	Profiles           []core.ProfileSummary `json:"profiles,omitempty"`
-	Namespaces         []string              `json:"namespaces"`
-	DefaultNamespace   string                `json:"default_namespace"`
-	AllowClusterScoped bool                  `json:"allow_cluster_scoped"`
-	Applications       []string              `json:"applications"`
-	Alias              string                `json:"alias"`
-	ResourceID         string                `json:"resource_id"`
-	SubscriptionID     string                `json:"subscription_id"`
-	Name               string                `json:"name"`
-	HasKubernetes      bool                  `json:"has_kubernetes"`
+	GadgetEnabled        bool                  `json:"gadget_enabled"`
+	AllowNodeObservation bool                  `json:"allow_node_observation"`
+	Profiles             []core.ProfileSummary `json:"profiles,omitempty"`
+	Namespaces           []string              `json:"namespaces"`
+	DefaultNamespace     string                `json:"default_namespace"`
+	AllowClusterScoped   bool                  `json:"allow_cluster_scoped"`
+	Applications         []string              `json:"applications"`
+	Alias                string                `json:"alias"`
+	ResourceID           string                `json:"resource_id"`
+	SubscriptionID       string                `json:"subscription_id"`
+	Name                 string                `json:"name"`
+	HasKubernetes        bool                  `json:"has_kubernetes"`
 }
 type ClusterSummary struct {
 	ETag              string `json:"etag,omitempty"`

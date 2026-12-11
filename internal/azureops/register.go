@@ -75,6 +75,7 @@ func RegisterWithProvider(s *mcp.Server, rt *core.Runtime, p Provider) error {
 			page, e := p.ListConfiguredTargets(ctx, i, i.Pagination)
 			for j := range page.Items {
 				page.Items[j].Profiles = rt.ProfileSummaries(page.Items[j].Alias, false)
+				page.Items[j].GadgetEnabled = rt.Enabled("gadget") && page.Items[j].GadgetEnabled
 			}
 			return page, e
 		})

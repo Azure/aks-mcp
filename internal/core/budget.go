@@ -147,3 +147,16 @@ func mutationDispatched(ctx context.Context) bool {
 	defer p.mu.Unlock()
 	return p.sent
 }
+
+// DispatchGadget gates the non-HTTP capture lifecycle under durable intent.
+// Port-forward requests consume request budget separately; they are not new writes.
+func DispatchGadget(ctx context.Context) error {
+	b, ok := ctx.Value(callKey{}).(*callState)
+	if !ok || (b.operation != "gadget_run" && b.operation != "gadget_start" && b.operation != "gadget_stop") {
+		return Error("scope_denied", "capture dispatch requires a gadget mutation")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return takeMutationDispatch(ctx)
+}
