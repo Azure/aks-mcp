@@ -1,0 +1,43 @@
+{
+  "access_level": "admin",
+  "toolsets": ["aks", "kubernetes"],
+  "clusters": {
+    "development": {
+      "resource_id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example/providers/Microsoft.ContainerService/managedClusters/example",
+      "kubernetes_connection": "aks",
+      "namespaces": ["default"],
+      "default_namespace": "default"
+    }
+  },
+  "profiles": {
+    "cluster": {
+      "kind": "aks/cluster",
+      "targets": ["development"],
+      "spec": {
+        "location": "australiaeast",
+        "identity": {"type": "SystemAssigned"},
+        "properties": {
+          "dnsPrefix": "example",
+          "aadProfile": {"managed": true, "enableAzureRBAC": true},
+          "agentPoolProfiles": [{"name": "system", "count": 1, "vmSize": "Standard_D4as_v5", "mode": "System", "osType": "Linux", "type": "VirtualMachineScaleSets"}]
+        }
+      }
+    },
+    "app": {
+      "kind": "kubernetes/Deployment",
+      "targets": ["development"],
+      "min_replicas": 1,
+      "max_replicas": 3,
+      "spec": {
+        "spec": {
+          "replicas": 1,
+          "selector": {"matchLabels": {"app": "example"}},
+          "template": {
+            "metadata": {"labels": {"app": "example"}},
+            "spec": {"containers": [{"name": "app", "image": "registry.example.com/app:approved"}]}
+          }
+        }
+      }
+    }
+  }
+}

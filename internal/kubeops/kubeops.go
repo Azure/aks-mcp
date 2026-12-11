@@ -3,8 +3,8 @@ package kubeops
 
 import (
 	"context"
+	"errors"
 	"io"
-	"net/http"
 	"slices"
 	"sort"
 	"strings"
@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
 
@@ -147,11 +148,16 @@ type clients struct {
 type service struct {
 	rt      *core.Runtime
 	clients map[string]clients
+	resolve func(context.Context, core.ClusterTarget) (*rest.Config, error)
 }
 
 func kubeError(err error) error {
 	if err == nil {
 		return nil
+	}
+	var safe *core.ToolError
+	if errors.As(err, &safe) {
+		return safe
 	}
 	switch {
 	case apierrors.IsConflict(err):
@@ -174,26 +180,27 @@ func kubeError(err error) error {
 }
 
 func Register(s *mcp.Server, rt *core.Runtime) error {
-	svc := &service{rt: rt, clients: make(map[string]clients)}
+	return RegisterWithConnections(s, rt, nil)
+}
+
+// RegisterWithConnections installs a private AKS connection resolver. No connection
+// is fetched until a scoped operation needs Kubernetes access.
+func RegisterWithConnections(s *mcp.Server, rt *core.Runtime, resolve func(context.Context, core.ClusterTarget) (*rest.Config, error)) error {
+	svc := &service{rt: rt, clients: make(map[string]clients), resolve: resolve}
 	if !rt.Enabled("kubernetes") {
 		return nil
 	}
 	cfg := rt.Settings()
 	for alias, target := range cfg.Clusters {
 		c := clients{err: core.Error("capability_unavailable", "cluster has no Kubernetes binding")}
-		if target.KubeContext != "" {
+		if target.KubernetesMode() == "kubeconfig" {
 			rules := clientcmd.NewDefaultClientConfigLoadingRules()
 			if cfg.Kubeconfig != "" {
 				rules.ExplicitPath = cfg.Kubeconfig
 			}
 			config, e := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{CurrentContext: target.KubeContext}).ClientConfig()
 			if e == nil {
-				config.WrapTransport = func(base http.RoundTripper) http.RoundTripper { return core.BudgetTransport{Base: base} }
-				config.Timeout = time.Duration(cfg.TimeoutSeconds) * time.Second
-				c.dynamic, e = dynamic.NewForConfig(config)
-				if e == nil {
-					c.typed, e = kubernetes.NewForConfig(config)
-				}
+				c, e = makeClients(config, cfg.TimeoutSeconds)
 			}
 			if e != nil {
 				c.err = core.Error("capability_unavailable", "configured Kubernetes context is unavailable")
@@ -203,19 +210,19 @@ func Register(s *mcp.Server, rt *core.Runtime) error {
 		}
 		svc.clients[alias] = c
 	}
-	if e := core.Register(s, rt, "k8s_resources_list", "kubernetes", "List projected resource status in authorized namespaces.", svc.list); e != nil {
+	if e := core.Register(s, rt, "k8s_resources_list", "kubernetes", "List projected resource status in authorized namespaces.", withConnections(svc.list)); e != nil {
 		return e
 	}
-	if e := core.Register(s, rt, "k8s_resource_get", "kubernetes", "Read one projected resource status.", svc.get); e != nil {
+	if e := core.Register(s, rt, "k8s_resource_get", "kubernetes", "Read one projected resource status.", withConnections(svc.get)); e != nil {
 		return e
 	}
-	if e := core.Register(s, rt, "k8s_events_list", "kubernetes", "Read bounded events within a namespace and time range.", svc.events); e != nil {
+	if e := core.Register(s, rt, "k8s_events_list", "kubernetes", "Read bounded events within a namespace and time range.", withConnections(svc.events)); e != nil {
 		return e
 	}
-	if e := core.Register(s, rt, "k8s_pod_logs_get", "kubernetes", "Read bounded logs from one Pod container.", svc.logs); e != nil {
+	if e := core.Register(s, rt, "k8s_pod_logs_get", "kubernetes", "Read bounded logs from one Pod container.", withConnections(svc.logs)); e != nil {
 		return e
 	}
-	if e := core.Register(s, rt, "k8s_metrics_get", "kubernetes", "Read current CPU and memory usage from the Metrics API.", svc.metrics); e != nil {
+	if e := core.Register(s, rt, "k8s_metrics_get", "kubernetes", "Read current CPU and memory usage from the Metrics API.", withConnections(svc.metrics)); e != nil {
 		return e
 	}
 	return svc.registerMutationHandlers(s)
@@ -242,13 +249,10 @@ func selector(ls []core.LabelMatch) (string, error) {
 	}
 	return labels.SelectorFromSet(m).String(), nil
 }
-func (s *service) resource(alias string, d descriptor, namespace string) (dynamic.ResourceInterface, error) {
-	c, ok := s.clients[alias]
-	if !ok {
-		return nil, core.Error("target_not_configured", "unknown cluster")
-	}
-	if c.err != nil {
-		return nil, c.err
+func (s *service) resource(ctx context.Context, alias string, d descriptor, namespace string) (dynamic.ResourceInterface, error) {
+	c, err := s.connection(ctx, alias)
+	if err != nil {
+		return nil, err
 	}
 	r := c.dynamic.Resource(d.gvr)
 	if d.namespaced {
@@ -299,7 +303,7 @@ func (s *service) list(ctx context.Context, in resourcesInput) (core.Result[core
 	partial := false
 	if in.Cursor == "" {
 		for nsIndex, ns := range nss {
-			r, e := s.resource(in.Cluster, d, ns)
+			r, e := s.resource(ctx, in.Cluster, d, ns)
 			if e != nil {
 				return core.Result[core.Page[ResourceView]]{}, e
 			}
@@ -355,7 +359,7 @@ func (s *service) get(ctx context.Context, in resourceGetInput) (core.Result[Res
 	if e = validName(in.Name); e != nil {
 		return core.Result[ResourceView]{}, e
 	}
-	r, e := s.resource(in.Cluster, d, nss[0])
+	r, e := s.resource(ctx, in.Cluster, d, nss[0])
 	if e != nil {
 		return core.Result[ResourceView]{}, e
 	}
@@ -442,9 +446,9 @@ func (s *service) events(ctx context.Context, in eventsInput) (core.Result[core.
 	out := []EventView{}
 	partial := false
 	if in.Cursor == "" {
-		c := s.clients[in.Cluster]
-		if c.err != nil {
-			return core.Result[core.Page[EventView]]{}, c.err
+		c, err := s.connection(ctx, in.Cluster)
+		if err != nil {
+			return core.Result[core.Page[EventView]]{}, err
 		}
 		cont := ""
 		for {
@@ -517,9 +521,9 @@ func (s *service) logs(ctx context.Context, in logsInput) (core.Result[LogsResul
 		}
 		opts.SinceTime = &metav1.Time{Time: stamp}
 	}
-	c := s.clients[in.Cluster]
-	if c.err != nil {
-		return core.Result[LogsResult]{}, c.err
+	c, err := s.connection(ctx, in.Cluster)
+	if err != nil {
+		return core.Result[LogsResult]{}, err
 	}
 	pod, e := c.typed.CoreV1().Pods(ns).Get(ctx, in.Pod, metav1.GetOptions{})
 	if e != nil {
@@ -589,7 +593,7 @@ func (s *service) metrics(ctx context.Context, in metricsInput) (core.Result[cor
 	out := []MetricItem{}
 	partial := false
 	if in.Cursor == "" {
-		r, e := s.resource(in.Cluster, d, nss[0])
+		r, e := s.resource(ctx, in.Cluster, d, nss[0])
 		if e != nil {
 			return core.Result[core.Page[MetricItem]]{}, e
 		}

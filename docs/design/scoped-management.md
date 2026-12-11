@@ -193,9 +193,49 @@ a real write. Changing configuration requires restarting the server.
 Cluster/Fleet creation uses an already configured alias and resource ID, including
 its subscription/resource group/name. It cannot register a target dynamically.
 Fleet member addition accepts an already configured cluster alias. Kubernetes
-credentials and context selection remain entirely in trusted startup configuration.
+connection policy and optional local context selection remain trusted startup configuration.
 Profiles are part of the authority granted by the administrator and must be reviewed
 with the privileges of the Azure/Kubernetes identity that will apply them.
+
+### Runtime AKS connections
+
+A cluster's optional `kubernetes_connection` is `aks`, `kubeconfig`, or `disabled`.
+When omitted, an explicit `kube_context` selects `kubeconfig`; otherwise the default
+is `aks`. Explicit `aks` rejects a local context, and `kubeconfig` requires one.
+Operators migrating an Azure-only target must select `disabled` if Kubernetes
+access is not intended. `has_kubernetes` reports configured capability only.
+
+In `aks` mode, authorized Kubernetes calls resolve a connection from the configured
+ARM resource ID, using a fixed resource GET and `listClusterUserCredential` POST.
+The POST is an internal authentication read, counts toward the same request budget,
+and does not consume a durable mutation dispatch permit. No additional MCP tool or
+credential argument is exposed. Resource/namespace/profile validation happens first.
+
+Returned connection data is parsed into a new in-memory client configuration. The
+HTTPS endpoint must match the resource's ARM `fqdn` or `privateFQDN`, with embedded
+CA verification and redirects disabled. Returned executable auth plugins, file
+references, proxies, impersonation and insecure TLS are never enabled. Managed
+Entra authentication uses the server's existing Azure credential with the fixed
+public-Azure AKS audience; non-Entra user certificates are supported. Legacy AAD
+and other Azure clouds require a trusted local context. Admin credentials are
+never fetched, credentials are not exported or persisted, and local files are not
+changed. Existing explicit kubeconfig contexts keep their original identity and
+do not fall back to the Azure identity.
+
+Resolution occurs on first Kubernetes access within each invocation. Its client
+is pinned through preflight and dispatch, while subsequent invocations resolve
+fresh material to handle initial creation, deletion/recreation and certificate
+rotation. Failed connection attempts are not cached across calls. Token acquisition
+continues through the Azure credential, allowing token renewal. No write is retried
+automatically on connection/authentication failures. If token acquisition fails
+after the durable dispatch boundary, the outcome may conservatively be `unknown`.
+
+Thus `cluster_create` -> `operation_status` -> `resource_create` works in the same
+server session without kubeconfig setup or restart. The configured identity must
+already have managed-cluster read/user-credential permission and the required
+Kubernetes data-plane authorization; the process must reach the API server. This
+change does not dynamically register targets, grant RBAC roles, expand profiles,
+or change Fleet hub connection setup (which still uses its configured context).
 
 ## Durable execution and concurrency
 

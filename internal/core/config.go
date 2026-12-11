@@ -14,16 +14,31 @@ import (
 )
 
 type ClusterTarget struct {
-	AccessLevel        string   `json:"access_level,omitempty"`
-	ResourceID         string   `json:"resource_id"`
-	KubeContext        string   `json:"kube_context,omitempty"`
-	Namespaces         []string `json:"namespaces,omitempty"`
-	DefaultNamespace   string   `json:"default_namespace,omitempty"`
-	AllowClusterScoped bool     `json:"allow_cluster_scoped,omitempty"`
-	SubscriptionID     string   `json:"-"`
-	ResourceGroup      string   `json:"-"`
-	Name               string   `json:"-"`
+	AccessLevel          string   `json:"access_level,omitempty"`
+	ResourceID           string   `json:"resource_id"`
+	KubeContext          string   `json:"kube_context,omitempty"`
+	KubernetesConnection string   `json:"kubernetes_connection,omitempty"`
+	Namespaces           []string `json:"namespaces,omitempty"`
+	DefaultNamespace     string   `json:"default_namespace,omitempty"`
+	AllowClusterScoped   bool     `json:"allow_cluster_scoped,omitempty"`
+	SubscriptionID       string   `json:"-"`
+	ResourceGroup        string   `json:"-"`
+	Name                 string   `json:"-"`
 }
+
+// KubernetesMode preserves explicit local contexts and otherwise connects to the
+// configured AKS resource using the server's Azure identity. Defaults are derived
+// instead of persisted so existing operation-ledger configuration hashes remain stable.
+func (t ClusterTarget) KubernetesMode() string {
+	if t.KubernetesConnection != "" {
+		return t.KubernetesConnection
+	}
+	if t.KubeContext != "" {
+		return "kubeconfig"
+	}
+	return "aks"
+}
+
 type FleetTarget struct {
 	AccessLevel        string `json:"access_level,omitempty"`
 	ResourceID         string `json:"resource_id"`
@@ -100,6 +115,19 @@ func (c *Settings) Normalize() error {
 		}
 	}
 	for a, t := range c.Clusters {
+		switch t.KubernetesMode() {
+		case "aks":
+			if t.KubeContext != "" {
+				return fmt.Errorf("cluster %q cannot combine aks connection and kube_context", a)
+			}
+		case "kubeconfig":
+			if t.KubeContext == "" {
+				return fmt.Errorf("cluster %q needs kube_context for kubeconfig connection", a)
+			}
+		case "disabled":
+		default:
+			return fmt.Errorf("invalid kubernetes_connection for cluster %q", a)
+		}
 		if t.AccessLevel != "" && accessRank(t.AccessLevel) < 0 {
 			return fmt.Errorf("invalid access_level for cluster %q", a)
 		}

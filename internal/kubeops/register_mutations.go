@@ -83,28 +83,28 @@ func (s *service) preflightTarget(cluster, kind, namespace, name, rv, uid string
 }
 
 func (s *service) registerMutationHandlers(srv *mcp.Server) error {
-	if e := core.Register(srv, s.rt, "k8s_scale", "kubernetes", "Scale a Deployment or StatefulSet using resource-version concurrency protection.", s.handleScale); e != nil {
+	if e := core.Register(srv, s.rt, "k8s_scale", "kubernetes", "Scale a Deployment or StatefulSet using resource-version concurrency protection.", withConnections(s.handleScale)); e != nil {
 		return e
 	}
-	if e := core.Register(srv, s.rt, "k8s_restart", "kubernetes", "Restart a Deployment, StatefulSet or DaemonSet.", s.handleRestart); e != nil {
+	if e := core.Register(srv, s.rt, "k8s_restart", "kubernetes", "Restart a Deployment, StatefulSet or DaemonSet.", withConnections(s.handleRestart)); e != nil {
 		return e
 	}
-	if e := core.Register(srv, s.rt, "k8s_image_set", "kubernetes", "Set the image of one named container from a trusted image profile.", s.handleImageSet); e != nil {
+	if e := core.Register(srv, s.rt, "k8s_image_set", "kubernetes", "Set the image of one named container from a trusted image profile.", withConnections(s.handleImageSet)); e != nil {
 		return e
 	}
-	if e := core.Register(srv, s.rt, "k8s_resource_create", "kubernetes", "Create an approved resource from a trusted profile.", s.handleCreate); e != nil {
+	if e := core.Register(srv, s.rt, "k8s_resource_create", "kubernetes", "Create an approved resource from a trusted profile.", withConnections(s.handleCreate)); e != nil {
 		return e
 	}
-	if e := core.Register(srv, s.rt, "k8s_resource_delete", "kubernetes", "Delete an approved resource with UID and resource-version preconditions.", s.handleDelete); e != nil {
+	if e := core.Register(srv, s.rt, "k8s_resource_delete", "kubernetes", "Delete an approved resource with UID and resource-version preconditions.", withConnections(s.handleDelete)); e != nil {
 		return e
 	}
-	if e := core.Register(srv, s.rt, "k8s_node_cordon", "kubernetes", "Cordon a node.", s.handleCordon); e != nil {
+	if e := core.Register(srv, s.rt, "k8s_node_cordon", "kubernetes", "Cordon a node.", withConnections(s.handleCordon)); e != nil {
 		return e
 	}
-	if e := core.Register(srv, s.rt, "k8s_node_uncordon", "kubernetes", "Uncordon a node.", s.handleUncordon); e != nil {
+	if e := core.Register(srv, s.rt, "k8s_node_uncordon", "kubernetes", "Uncordon a node.", withConnections(s.handleUncordon)); e != nil {
 		return e
 	}
-	return core.Register(srv, s.rt, "k8s_operation_status", "kubernetes", "Read a Kubernetes mutation operation status.", s.handleStatus)
+	return core.Register(srv, s.rt, "k8s_operation_status", "kubernetes", "Read a Kubernetes mutation operation status.", withConnections(s.handleStatus))
 }
 
 func (s *service) handleScale(ctx context.Context, in ScaleInput) (core.Result[core.MutationResult], error) {
@@ -122,7 +122,7 @@ func (s *service) handleScale(ctx context.Context, in ScaleInput) (core.Result[c
 		if e != nil {
 			return core.MutationPlan{}, e
 		}
-		r, e := s.resource(in.Cluster, d, ns)
+		r, e := s.resource(ctx, in.Cluster, d, ns)
 		if e != nil {
 			return core.MutationPlan{}, e
 		}
@@ -160,7 +160,7 @@ func (s *service) handleRestartWith(ctx context.Context, in RestartInput, stamp 
 		if e != nil {
 			return core.MutationPlan{}, e
 		}
-		r, e := s.resource(in.Cluster, d, ns)
+		r, e := s.resource(ctx, in.Cluster, d, ns)
 		if e != nil {
 			return core.MutationPlan{}, e
 		}
@@ -208,7 +208,7 @@ func (s *service) handleImageSet(ctx context.Context, in ImageSetInput) (core.Re
 		if e != nil {
 			return core.MutationPlan{}, e
 		}
-		r, e := s.resource(in.Cluster, d, ns)
+		r, e := s.resource(ctx, in.Cluster, d, ns)
 		if e != nil {
 			return core.MutationPlan{}, e
 		}
@@ -264,7 +264,7 @@ func (s *service) handleCreate(ctx context.Context, in resourceCreateInput) (cor
 		if e != nil {
 			return core.MutationPlan{}, e
 		}
-		r, e := s.resource(in.Cluster, d, ns)
+		r, e := s.resource(ctx, in.Cluster, d, ns)
 		if e != nil {
 			return core.MutationPlan{}, e
 		}
@@ -281,7 +281,7 @@ func (s *service) handleCreate(ctx context.Context, in resourceCreateInput) (cor
 	}
 	apply := func(ctx context.Context, p core.MutationPlan) (core.MutationResult, string, error) {
 		obj := p.Private.(*unstructured.Unstructured)
-		r, e := s.resource(in.Cluster, kinds[strings.ToLower(kind)], obj.GetNamespace())
+		r, e := s.resource(ctx, in.Cluster, kinds[strings.ToLower(kind)], obj.GetNamespace())
 		if e != nil {
 			return core.MutationResult{}, "", e
 		}
@@ -390,7 +390,7 @@ func (s *service) handleDelete(ctx context.Context, in resourceDeleteInput) (cor
 				return core.MutationPlan{}, te
 			}
 		}
-		r, e := s.resource(in.Cluster, d, ns)
+		r, e := s.resource(ctx, in.Cluster, d, ns)
 		if e != nil {
 			return core.MutationPlan{}, e
 		}
@@ -442,7 +442,7 @@ func (s *service) handleNode(ctx context.Context, in nodeMutationInput, cordon b
 			return core.MutationPlan{}, e
 		}
 		d := kinds["node"]
-		r, e := s.resource(in.Cluster, d, "")
+		r, e := s.resource(ctx, in.Cluster, d, "")
 		if e != nil {
 			return core.MutationPlan{}, e
 		}

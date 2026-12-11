@@ -7,7 +7,7 @@ Azure APIs and Kubernetes client-go directly rather than accepting CLI commands.
 
 Build with `go build -o aks-mcp ./cmd/aks-mcp`. Copy and edit
 [examples/diagnostics.json](examples/diagnostics.json) with your trusted target aliases,
-Azure resource IDs, Kubernetes context names, and permitted namespaces.
+Azure resource IDs and permitted namespaces. Kubernetes contexts are optional.
 
 ```json
 {
@@ -22,10 +22,36 @@ Azure resource IDs, Kubernetes context names, and permitted namespaces.
 ```
 
 Authentication uses the Azure SDK credential chain, including an existing local
-`az login` when configured. Kubernetes uses the operator's trusted kubeconfig; an
-explicit `kubeconfig` path may be set in the configuration file. A context's exec
-credential plugin is trusted local authentication configuration, never a tool argument.
-The service does not log in, change accounts/contexts, or retrieve credentials for clients.
+`az login` when configured. Without a `kube_context`, Kubernetes connects on demand
+to the configured AKS resource using the same Azure identity. The server reads AKS
+user connection information into memory; it never returns credentials to the model,
+writes kubeconfig, executes returned plugins, or falls back to admin credentials.
+Managed Microsoft Entra clusters use Azure identity tokens; non-Entra clusters use
+embedded user certificates. The process needs cluster read/user-credential access,
+Kubernetes data-plane permissions, and network access to the API server.
+
+An explicit `kube_context` instead selects the operator's trusted local kubeconfig;
+the optional top-level `kubeconfig` sets its path. Local exec credential plugins
+remain trusted operator configuration. This mode never falls back to Azure if the
+context is unavailable. Set a target's `kubernetes_connection` to `disabled` to
+permit Azure management only. The service does not log in or change accounts/contexts.
+
+## Create a cluster and deploy an application
+
+Configure the intended target and approved cluster/application profiles before
+startup; see [examples/provision-and-deploy.json](examples/provision-and-deploy.json).
+In a single MCP session, discover the alias/profile names with `aks_targets`, call
+`aks_admin(action=cluster_create)`, poll `aks_inspect(action=operation_status)` until
+success, then call `k8s_admin(action=resource_create)` for the application profile.
+Use `k8s_inspect` to verify workload readiness. No kubeconfig update or MCP restart
+is needed for the default AKS connection mode.
+
+Connection acquisition follows target/namespace/profile authorization and happens
+once per tool invocation, sharing its request budget. Preflight and mutation use
+the same client. Later calls obtain fresh connection material, including after
+cluster recreation or certificate rotation. If provisioning or role propagation
+is incomplete, retry reads after readiness; never blindly repeat an uncertain write.
+This does not grant roles automatically or allow arbitrary application manifests.
 
 The server is local, single-user, and stdio-only. Azure/Kubernetes RBAC still controls
 the authenticated identity. Run it with the least privileges needed for the enabled actions.
@@ -74,6 +100,9 @@ component flags with `--toolsets` and explicit target configuration.
   commands, manifests, credentials or dynamically registered targets.
 - Clients can continue using supported older MCP protocol revisions. Old tool names
   and arguments are not translated.
+- Targets without `kube_context` now default to automatic AKS connections. Set
+  `kubernetes_connection: "disabled"` to preserve an Azure-only target. Discovery's
+  `has_kubernetes` describes configured capability, not resource existence/readiness.
 
 ## Development
 

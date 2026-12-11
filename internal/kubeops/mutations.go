@@ -113,7 +113,7 @@ func (s *service) scale(ctx context.Context, in ScaleInput) (mutationResult, err
 	if e != nil {
 		return mutationResult{}, e
 	}
-	r, e := s.resource(in.Cluster, d, ns)
+	r, e := s.resource(ctx, in.Cluster, d, ns)
 	if e != nil {
 		return mutationResult{}, e
 	}
@@ -145,7 +145,7 @@ func (s *service) restart(ctx context.Context, in RestartInput, image string) (m
 	if e != nil {
 		return mutationResult{}, e
 	}
-	r, e := s.resource(in.Cluster, d, ns)
+	r, e := s.resource(ctx, in.Cluster, d, ns)
 	if e != nil {
 		return mutationResult{}, e
 	}
@@ -184,7 +184,7 @@ func (s *service) imageSet(ctx context.Context, in ImageSetInput, image string) 
 	if e != nil {
 		return mutationResult{}, e
 	}
-	r, e := s.resource(in.Cluster, d, ns)
+	r, e := s.resource(ctx, in.Cluster, d, ns)
 	if e != nil {
 		return mutationResult{}, e
 	}
@@ -240,7 +240,7 @@ func (s *service) delete(ctx context.Context, in mutationTarget, kind string) er
 	if in.UID == "" {
 		return core.Invalid("uid is required for deletion")
 	}
-	r, e := s.resource(in.Cluster, d, ns)
+	r, e := s.resource(ctx, in.Cluster, d, ns)
 	if e != nil {
 		return e
 	}
@@ -271,7 +271,7 @@ func (s *service) nodeCordon(ctx context.Context, in NodeCordonInput) (mutationR
 		return mutationResult{}, core.Invalid("resource_version is required for mutation")
 	}
 	d := kinds["node"]
-	r, e := s.resource(in.Cluster, d, "")
+	r, e := s.resource(ctx, in.Cluster, d, "")
 	if e != nil {
 		return mutationResult{}, e
 	}
