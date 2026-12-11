@@ -1,111 +1,108 @@
-# Inspektor Gadget Observability Tool Usage in AKS-MCP Server
+# Inspektor Gadget
 
-This document gives an overview of `inspektor_gadget_observability` tool in the AKS-MCP server.
+Enable the optional `gadget` toolset and explicitly configure `gadget` on each
+permitted cluster; see [examples/gadget.json](../examples/gadget.json). This adds
+one public tool, `inspektor_gadget_observability`. Other tool counts are unchanged.
+Use `aks_targets` to discover aliases and `gadget_enabled` before selecting a
+cluster. `catalog` returns the eleven supported capture types without expanding
+the tools/list schema into eleven tools.
 
-## Tool Overview
+The process identity needs Azure permissions for extension management and
+Kubernetes permission to list Gadget pods and create their `pods/portforward`
+subresource. Selecting a workload pod also requires permission to read that pod.
+Azure and Kubernetes RBAC remain authoritative. Kubernetes connections use the same
+on-demand AKS connection as other tools, or the operator-configured local context.
+No CLI process, credential export, kubeconfig rewrite or server restart is needed.
 
-The [Inspektor Gadget](https://go.microsoft.com/fwlink/?linkid=2260072) tool allows users to run various diagnostics and inspections on Kubernetes clusters.
-It uses gadgets to collect real-time data with Kubernetes enrichment. `inspektor_gadget_observability` MCP tool essentially allows managing the gadgets, enabling users to
-run diagnostics, collect data, and analyze workloads in a Kubernetes environment. It currently supports the following actions:
+## Actions and parameters
 
-- **start**: Start a gadget to collect data continuously
-- **stop**: Stop a running gadget
-- **run**: Run a gadget with a specific duration and return the collected data
-- **get_results**: Retrieve results from a previously started gadget
-- **list**: List all running gadgets, can be used to stop or get results for running gadgets.
-- **deploy**: Deploy Inspektor Gadget in the cluster using the AKS cluster extension
-- **undeploy**: Undeploy the Inspektor Gadget cluster extension from the cluster
-- **is_deployed**: Check the status of the Inspektor Gadget deployment
+All calls use `action`. Parameters marked `?` are optional. Every write requires a
+UUID `request_id`; `dry_run?` defaults to false and performs preflight without a
+write or capture. Process access and the cluster's access ceiling both apply.
 
-In terms of the type of data collected, it includes:
+| Action | Minimum access | Parameters besides action |
+| --- | --- | --- |
+| `catalog` | readonly | none |
+| `is_deployed` | readonly | `cluster` |
+| `list_gadgets` | readonly | `cluster` |
+| `get_results` | readonly | `cluster`, `session_id` |
+| `operation_status` | readonly | `cluster`, `operation_id` |
+| `run` | readwrite | capture parameters below, `request_id`, `dry_run?` |
+| `start` | readwrite | capture parameters below, `request_id`, `dry_run?` |
+| `stop` | readwrite | `cluster`, `session_id`, `request_id`, `dry_run?` |
+| `deploy` | admin | `cluster`, `request_id`, `dry_run?` |
+| `undeploy` | admin | `cluster`, `request_id`, `dry_run?` |
 
-- **observe_dns**: Captures DNS queries across the cluster for troubleshooting service discovery issues, slow DNS lookups, and problematic upstream DNS servers.
-- **observe_tcp**: Monitors TCP traffic to analyze network connections, identify bottlenecks, and diagnose connectivity problems.
-- **observe_file_open**: Tracks file open operations to understand file access patterns and detect potential security issues or application misconfigurations.
-- **observe_process_execution**: Records process lifecycle events to monitor unexpected process behavior and troubleshoot application issues.
-- **observe_signal**: Traces signals sent to containers for debugging graceful shutdowns, process terminations, and other signal-related problems.
-- **observe_system_calls**: Provides comprehensive system-level interaction data for debugging and performance analysis.
-- **top_file**: Displays files with the highest read/write operations to pinpoint frequently accessed files and performance bottlenecks.
-- **top_tcp**: Shows TCP connections sorted by traffic volume to identify high-traffic connections and network issues.
-- **tcpdump**: Captures network traffic to troubleshoot network connectivity issues and identify potential security issues.
+Capture parameters are `cluster`, `gadget_name`, `namespace?`, `pod?`, `container?`,
+`node?`, `labels?`, `duration_seconds?`, and `max_records?`. Labels are at most 16
+`{"key":"app","value":"checkout"}` equality matches. Container requires pod.
+Omitting namespace uses the configured default, never all namespaces.
 
-All the gadgets can be run for a specific pod or namespace. Also, if the user runs the MCP server with `--allow-namespaces=default,kube-system`, the data will be
-limited to the specified namespaces otherwise it will be collected for all namespaces.  The gadgets also have use-case-specific parameters that can be passed to customize the data collection.
-For example, with `observe_dns`, you can trace queries for specific domains or nameservers. Since output may be truncated, use specific identifiers in your prompts (pod names, namespaces, labels)
-to get the most relevant data for your workload.
+`run` waits for a capture (default 10 seconds, maximum 30).
+`start` returns a session ID immediately (default 60 seconds, maximum 300).
+The client allows at most five additional seconds to receive final events and
+close streams after the requested observation time. `get_results` returns the current bounded snapshot. `list_gadgets` lists only
+sessions owned by this MCP process, with records omitted. `stop` cancels the
+session and waits for cleanup. `operation_status` reports durable mutation status;
+use `get_results` for the capture's running/completed/stopped/failed state.
 
-## Sample Prompts
+| gadget_name | Observation |
+| --- | --- |
+| `observe_dns` | DNS queries, responses and latency |
+| `observe_tcp` | TCP connection events |
+| `observe_file_open` | File open metadata |
+| `observe_process_execution` | Process metadata; command arguments excluded |
+| `observe_signal` | Process signals |
+| `observe_system_calls` | System call metadata; argument contents excluded |
+| `top_file` | File IO counters |
+| `top_tcp` | TCP traffic counters |
+| `tcpdump` | Packet header summary; packet payload excluded |
+| `top_blockio` | Node block IO counters; kernel support required |
+| `profile_blockio` | Node block IO latency histogram |
 
-Following are some sample prompts that can be used with to quickly try `inspektor_gadget_observability` tool in the AKS-MCP server:
+The two node-level gadgets require effective **admin**, `allow_cluster_scoped:true`,
+and `gadget.allow_node_observation:true`. They require an explicit `node` and reject
+namespace, pod, container and label filters because these cannot isolate node IO.
 
-```
-Can you check if any DNS queries are failing in AKS cluster?
-```
+## Example workflow
 
-```
-Can you give me DNS queries taking more than 5ms in the AKS cluster?
-```
-
-```
-Can you continueously monitor DNS queries taking more than 500ms in the AKS cluster?
-```
-
-```
-Can you get me results for already running gadgets monitoring DNS queries in the AKS cluster?
-```
-
-```
-Can you check if any pods are having issues connecting each other in the AKS cluster?
-```
-
-```
-Can you give me the top 3 pods with highest traffic in the AKS cluster?
-```
-
-```
-Can you observe system calls for the pod my-pod in the default namespace for few seconds? I want to understand why it migth be slow.
-```
-
-```
-Can you capture network traffic for the pod my-pod in the default namespace for 15 seconds? I want to debug connectivity issues.
-```
-
-## Prerequisites
-
-- A kubeconfig file that has access to the AKS cluster.
-- The Azure CLI with the `k8s-extension` extension installed (bundled in the AKS-MCP
-  container image). To install it locally, run `az extension add --name k8s-extension`.
-- The AKS cluster identity for lifecycle actions (`deploy`, `undeploy`). The
-  tool resolves it from, in order:
-  1. `subscription_id` + `resource_group` + `cluster_name` parameters,
-  2. an `aks_resource_id` parameter, or
-  3. the server's `--default-aks-resource-id` flag / `AZURE_AKS_RESOURCE_ID` environment
-     variable.
-- The tool requires Inspektor Gadget to be installed in the cluster. The MCP server can
-  install it automatically (action `deploy`) using the
-  [Inspektor Gadget cluster extension](https://learn.microsoft.com/en-us/azure/aks/inspektor-gadget-configure).
-  You can also install the extension manually:
-
-```bash
-az k8s-extension create \
-    --cluster-type managedClusters \
-    --cluster-name myAKSCluster \
-    --resource-group myResourceGroup \
-    --name inspektor-gadget \
-    --extension-type microsoft.inspektorgadget \
-    --release-train preview
+```json
+{"action":"deploy","cluster":"dev","request_id":"c89e9661-a1b5-4f36-a20c-57f559f242a2"}
 ```
 
-> [!NOTE]
-> The extension is the only supported install path. If a non-extension (Helm/`kubectl
-> gadget`) installation already exists in the cluster, remove it first (for example
-> `kubectl gadget undeploy` or `helm uninstall gadget -n gadget`) before deploying the
-> extension. The `deploy` action refuses to proceed when it detects a conflicting
-> installation.
+Poll its `operation_id` with `operation_status`, then check runtime readiness before
+capturing. An existing extension is not silently overwritten by `deploy`.
 
-> [!NOTE]
-> There is no `upgrade` action. The cluster extension auto-upgrades its minor version by
-> default (`--auto-upgrade-minor-version`), so upgrades are handled by Azure. To manage a
-> specific version manually, use `az k8s-extension update` directly.
+```json
+{"action":"start","cluster":"dev","gadget_name":"observe_dns","namespace":"app","pod":"checkout-abc","duration_seconds":60,"max_records":100,"request_id":"bfb5e6da-63c7-41b7-82d3-570e44df70de"}
+```
 
-This is useful if you want to deploy the AKS-MCP server in the cluster.
+Use the returned `mutation.session_id` for `get_results` and `stop`. Reusing the
+same request ID returns the original mutation without starting another capture.
+Use a new request ID only for a genuinely new operation.
+
+## Bounds and migration
+
+At most 16 captures run concurrently, each selecting at most four nodes. Specify a
+pod or node for larger clusters. Each capture retains at most `max_records` (default
+100, maximum 1000) and 256 KiB of projected events. Reaching a result limit stops the
+capture and sets `partial`. Upstream streams have independent message/data budgets.
+Top gadgets use a fixed one-second interval and at most 20 entries per update.
+
+Completed results expire after ten minutes; a global 64-session retention cap can
+evict older completed results sooner. Session IDs are local to this process and
+become unavailable after restart. The durable mutation ledger prevents a restart
+or replay from silently repeating a capture. Shutdown cancels and joins all workers.
+A successful start mutation means the local capture was accepted; connection or
+runtime errors subsequently appear in its capture state.
+
+Images come from fixed reviewed names under `ghcr.io/inspektor-gadget/gadget`, with an
+operator-configured version tag (`v0.50.1` by default). No `latest` fallback exists.
+The extension is installed through a fixed ARM API using the preview release train;
+its runtime version and the pinned gadget image version are separate settings.
+
+Old arbitrary `filter_params`, CLI arguments, image/endpoint overrides, raw BPF
+expressions, remote instance IDs and unbounded detached captures are not supported.
+This version exposes common workload/label/node selection; old gadget-specific
+free-form filters are not translated. Raw events are projected, and events whose
+namespace, pod, container or label scope cannot be verified are discarded.

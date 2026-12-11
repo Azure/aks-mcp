@@ -1,46 +1,36 @@
 package main
 
 import (
-	"os/exec"
-	"path/filepath"
+	"bytes"
 	"strings"
 	"testing"
 )
 
-func TestLocalTransportContract(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "aks-mcp")
-	build := exec.Command("go", "build", "-o", binary, ".")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build command failed: %v\n%s", err, output)
-	}
-
-	for _, args := range [][]string{
-		{"--transport", "stdio", "--version"},
-		{"--transport=stdio", "--version"},
-	} {
-		command := exec.Command(binary, args...)
-		if output, err := command.CombinedOutput(); err != nil {
-			t.Errorf("%v returned error: %v\n%s", args, err, output)
+func TestRemovedFlagsAndModes(t *testing.T) {
+	for _, args := range [][]string{{"--transport", "http"}, {"--access-level", "root"}, {"--enabled-components", "az_cli"}, {"--additional-tools", "helm"}} {
+		var out, errout bytes.Buffer
+		if e := run(args, &out, &errout); e == nil {
+			t.Fatalf("accepted removed configuration %v", args)
+		}
+		if out.Len() != 0 {
+			t.Fatal("errors polluted protocol stdout")
 		}
 	}
-
-	rejected := []struct {
-		flag       string
-		wantOutput string
-	}{
-		{flag: "--transport=sse", wantOutput: `unsupported transport "sse": only stdio is supported`},
-		{flag: "--host=127.0.0.1", wantOutput: "unknown flag"},
-		{flag: "--port=8000", wantOutput: "unknown flag"},
-		{flag: "--oauth-enabled", wantOutput: "unknown flag"},
+}
+func TestLegacyEnvironmentRejected(t *testing.T) {
+	t.Setenv("USE_LEGACY_TOOLS", "false")
+	var out, errout bytes.Buffer
+	e := run(nil, &out, &errout)
+	if e == nil || !strings.Contains(e.Error(), "removed") {
+		t.Fatal(e)
 	}
-	for _, tt := range rejected {
-		command := exec.Command(binary, tt.flag)
-		output, err := command.CombinedOutput()
-		if err == nil {
-			t.Fatalf("%s unexpectedly succeeded", tt.flag)
-		}
-		if !strings.Contains(string(output), tt.wantOutput) {
-			t.Errorf("%s returned unexpected output:\n%s", tt.flag, output)
-		}
+}
+func TestVersionDoesNotAuthenticate(t *testing.T) {
+	var out, errout bytes.Buffer
+	if e := run([]string{"--version"}, &out, &errout); e != nil {
+		t.Fatal(e)
+	}
+	if !strings.Contains(out.String(), "aks-mcp") {
+		t.Fatal(out.String())
 	}
 }

@@ -24,7 +24,7 @@ LDFLAGS = -ldflags "-X github.com/Azure/aks-mcp/internal/version.GitVersion=$(VE
                    -X github.com/Azure/aks-mcp/internal/version.BuildMetadata=$(BUILD_DATE)"
 
 # Build options
-BUILD_FLAGS = -trimpath -tags withoutebpf
+BUILD_FLAGS = -trimpath
 CGO_ENABLED ?= 0
 
 # Platform targets for cross-compilation
@@ -68,7 +68,7 @@ clean: ## Clean build artifacts
 .PHONY: inspector
 inspector: ## Run MCP inspector for debugging
 	@echo "Running in inspector for debugging..."
-	npx @modelcontextprotocol/inspector go run ./cmd/aks-mcp --access-level=readonly --additional-tools="" --allow-namespaces=""
+	npx @modelcontextprotocol/inspector go run ./cmd/aks-mcp --config examples/diagnostics.json
 
 ##@ Testing
 

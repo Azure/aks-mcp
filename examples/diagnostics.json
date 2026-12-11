@@ -1,0 +1,16 @@
+{
+  "toolsets": ["aks", "kubernetes", "monitor"],
+  "timeout_seconds": 60,
+  "subscriptions": {"development": "00000000-0000-0000-0000-000000000000"},
+  "clusters": {
+    "development": {
+      "resource_id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example/providers/Microsoft.ContainerService/managedClusters/example",
+      "kube_context": "example",
+      "default_namespace": "default",
+      "namespaces": ["default"],
+      "allow_cluster_scoped": false
+    }
+  },
+  "fleets": {},
+  "applications": {}
+}

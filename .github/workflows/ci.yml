@@ -120,7 +120,7 @@ jobs:
 
       - name: Build Windows binary
         run: |
-          GOOS=windows GOARCH=amd64 go build -trimpath -tags withoutebpf -o aks-mcp.exe ./cmd/aks-mcp
+          GOOS=windows GOARCH=amd64 go build -trimpath -o aks-mcp.exe ./cmd/aks-mcp
 
 
   security:
