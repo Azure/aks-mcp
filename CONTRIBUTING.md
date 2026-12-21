@@ -12,7 +12,13 @@ go test ./...
 go test -race ./...
 go vet ./...
 go build ./cmd/aks-mcp
+make security
 ```
+
+`make security` uses the pinned Gosec version and policy used by CI. It is also
+included in `make check` and `make ci`. Investigate each finding; document any
+false positive at the specific call site with its enforced trust boundary.
+Do not exclude security rules globally to make a check pass.
 
 Provider tests must inject credentials and fake API clients or local HTTP transports;
 normal tests must not use a developer's real Azure or Kubernetes identity.

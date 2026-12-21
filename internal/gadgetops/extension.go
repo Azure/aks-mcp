@@ -89,6 +89,7 @@ func (p *ExtensionProvider) requestVersion(ctx context.Context, method string, p
 	// BudgetTransport is intentionally applied per request: callers must supply
 	// a core budget and, for writes, the durable mutation dispatch context.
 	client = &http.Client{Transport: core.BudgetTransport{Base: client.Transport}, Timeout: client.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	// #nosec G704 -- URL construction fixes HTTPS and management.azure.com; callers bind the resource path and redirects are disabled.
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, nil, core.SafeError(err)

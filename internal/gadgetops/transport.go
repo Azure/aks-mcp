@@ -80,6 +80,7 @@ func defaultPortForward(ctx context.Context, cfg *rest.Config, namespace, pod st
 	}
 	// Use net/http for the upgrade: the client-go SPDY round tripper's raw
 	// ReadResponse does not cancel a stalled response-header read with its context.
+	// #nosec G704 -- cfg comes from the authorized target's trusted context or ARM-bound AKS connection; HTTPS is validated and redirects are disabled.
 	response, err := client.Do(req)
 	if err != nil {
 		return nil, err

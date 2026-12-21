@@ -102,6 +102,10 @@ func (p *ARMProvider) get(ctx context.Context, path string, out any) error {
 	return json.Unmarshal(raw, out)
 }
 func (p *ARMProvider) read(ctx context.Context, raw string) ([]byte, error) {
+	u, e := url.Parse(raw)
+	if e != nil || u.Scheme != "https" || u.Host != "management.azure.com" || u.User != nil || u.Fragment != "" || u.Opaque != "" {
+		return nil, core.Error("upstream_unavailable", "invalid ARM endpoint")
+	}
 	if p.credential == nil {
 		return nil, core.Error("upstream_unauthorized", "Azure credential is not configured")
 	}
@@ -119,6 +123,7 @@ func (p *ARMProvider) read(ctx context.Context, raw string) ([]byte, error) {
 	req.Header.Set("Authorization", "Bearer "+tok.Token)
 	req.Header.Set("Accept", "application/json")
 	client := &http.Client{Transport: core.BudgetTransport{Base: p.client().Transport}, Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	// #nosec G704 -- Exact HTTPS ARM origin checked above; get binds continuation paths and this client rejects redirects.
 	resp, e := client.Do(req)
 	if e != nil {
 		return nil, core.SafeError(e)

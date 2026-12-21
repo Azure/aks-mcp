@@ -132,7 +132,12 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Run Gosec Security Scanner
-        uses: securego/gosec@271492bcd930ef72dfb9d00e5bb9544b3b407fb5 # v2.24.0
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          args: -severity=medium -exclude-dir=test/e2e ./...
+          go-version: '1.25'
+          check-latest: true
+          cache: true
+
+      - name: Run Gosec Security Scanner
+        run: make security

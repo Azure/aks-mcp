@@ -34,6 +34,7 @@ func request(ctx context.Context, cred azcore.TokenCredential, method, raw strin
 	}
 	req.Header.Set("Authorization", "Bearer "+tok.Token)
 	req.Header.Set("Accept", "application/json")
+	// #nosec G704 -- Exact HTTPS ARM host validated above; HTTPClient rejects redirects.
 	resp, e := core.HTTPClient().Do(req)
 	if e != nil {
 		return nil, core.SafeError(e)
@@ -59,6 +60,9 @@ func requestBody(ctx context.Context, cred azcore.TokenCredential, host, scope, 
 	if host != "api.loganalytics.io" && host != "api.applicationinsights.io" {
 		return nil, core.Error("invalid_argument", "invalid Azure service")
 	}
+	if scope != "https://"+host || !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
+		return nil, core.Invalid("invalid Azure query endpoint")
+	}
 	tok, e := cred.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{scope + "/.default"}})
 	if e != nil {
 		return nil, core.Error("upstream_unauthorized", "Azure authentication failed")
@@ -67,12 +71,14 @@ func requestBody(ctx context.Context, cred azcore.TokenCredential, host, scope, 
 	if e != nil {
 		return nil, e
 	}
-	req, e := http.NewRequestWithContext(ctx, "POST", "https://"+host+path, strings.NewReader(string(b)))
+	u := &url.URL{Scheme: "https", Host: host, Path: path}
+	req, e := http.NewRequestWithContext(ctx, "POST", u.String(), strings.NewReader(string(b)))
 	if e != nil {
 		return nil, e
 	}
 	req.Header.Set("Authorization", "Bearer "+tok.Token)
 	req.Header.Set("Content-Type", "application/json")
+	// #nosec G704 -- Host is one of two fixed Azure services; structured path cannot replace it and redirects are disabled.
 	resp, e := core.HTTPClient().Do(req)
 	if e != nil {
 		return nil, core.SafeError(e)

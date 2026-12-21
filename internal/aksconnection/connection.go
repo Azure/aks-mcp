@@ -106,6 +106,7 @@ func (p *Provider) request(ctx context.Context, resourceID string, credentials b
 	}
 	req.Header.Set("Authorization", "Bearer "+token.Token)
 	req.Header.Set("Accept", "application/json")
+	// #nosec G704 -- Config validates the configured AKS resource ID; armOrigin is fixed HTTPS and New disables redirects.
 	res, err := p.client.Do(req)
 	if err != nil {
 		return core.Error("upstream_unavailable", "AKS connection request failed")

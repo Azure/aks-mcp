@@ -79,7 +79,7 @@ var aliasPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
 func LoadSettings(path string) (Settings, error) {
 	var c Settings
 	if path != "" {
-		f, e := os.Open(path)
+		f, e := os.Open(path) // #nosec G304 -- the configuration path is an explicit server startup setting.
 		if e != nil {
 			return c, e
 		}

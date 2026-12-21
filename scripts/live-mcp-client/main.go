@@ -40,6 +40,7 @@ func run() error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
+	// #nosec G204 -- Standalone test client: the local operator selects the server before reading MCP input; no shell or tool-supplied command is used.
 	proc := exec.Command(*binary, "--config", *config, "--access-level", *level)
 	proc.Stderr = os.Stderr
 	client := mcp.NewClient(&mcp.Implementation{Name: "aks-mcp-live-test", Version: "1"}, nil)

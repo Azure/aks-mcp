@@ -47,6 +47,9 @@ func validateMutationPath(path string) (*url.URL, error) {
 }
 
 func (p *ARMProvider) armRequest(ctx context.Context, method string, u *url.URL, body any, condition string) (ARMMutationResponse, http.Header, error) {
+	if u == nil || u.Scheme != "https" || u.Host != "management.azure.com" || u.User != nil || u.Fragment != "" || u.Opaque != "" {
+		return ARMMutationResponse{}, nil, core.Invalid("invalid ARM endpoint")
+	}
 	if p.credential == nil {
 		return ARMMutationResponse{}, nil, core.Error("upstream_unauthorized", "Azure credential is not configured")
 	}
@@ -77,6 +80,7 @@ func (p *ARMProvider) armRequest(ctx context.Context, method string, u *url.URL,
 		request.Header.Set("If-Match", condition)
 	}
 	client := &http.Client{Transport: core.BudgetTransport{Base: p.client().Transport}, Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	// #nosec G704 -- Exact HTTPS ARM origin checked above; mutation/poll paths are resource-bound and redirects are disabled.
 	response, e := client.Do(request)
 	if e != nil {
 		return ARMMutationResponse{}, nil, core.SafeError(e)

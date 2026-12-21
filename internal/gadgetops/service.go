@@ -46,7 +46,7 @@ type Service struct {
 }
 
 func NewService(rt *core.Runtime, collector Collector, extensions ExtensionAPI) *Service {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(context.Background()) // #nosec G118 -- cancellation ownership transfers to Service; Close cancels it and joins every worker.
 	return &Service{rt: rt, collector: collector, extensions: extensions, sessions: map[string]*session{}, draining: map[string]string{}, life: ctx, cancel: cancel}
 }
 func (s *Service) target(operation, cluster string) (core.ClusterTarget, error) {

@@ -97,7 +97,7 @@ func NewOperationStore(dir string) (*OperationStore, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, fmt.Errorf("create operation store: %w", err)
 	}
-	if err := os.Chmod(dir, 0700); err != nil {
+	if err := os.Chmod(dir, 0700); err != nil { // #nosec G302 -- this is a directory: owner execute is required, and 0700 excludes other users.
 		return nil, fmt.Errorf("secure operation store: %w", err)
 	}
 	s := &OperationStore{dir: dir}

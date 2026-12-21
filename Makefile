@@ -8,6 +8,7 @@ SHELLFLAGS := -eo pipefail -c
 # Variables
 BINARY_NAME = aks-mcp
 MAIN_PATH = ./cmd/aks-mcp
+GOSEC_VERSION = v2.24.0
 
 # Version information
 # Version is automatically derived from git tags using 'git describe --tags --always --dirty'
@@ -122,6 +123,10 @@ lint-fix: ## Run golangci-lint with auto-fix
 	fi
 	@$$(go env GOPATH)/bin/golangci-lint run --fix --timeout=5m
 
+.PHONY: security
+security: ## Run the pinned security scanner with the CI policy
+	go run github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION) -severity=medium -exclude-dir=test/e2e ./...
+
 ##@ Release
 
 .PHONY: release
@@ -148,7 +153,7 @@ checksums: release ## Generate checksums for release binaries
 ##@ Verification
 
 .PHONY: check
-check: fmt vet lint test ## Run all checks (format, vet, lint, test)
+check: fmt vet lint security test ## Run all checks (format, vet, lint, security, test)
 
 .PHONY: ci
 ci: check test-coverage ## Run CI pipeline locally
