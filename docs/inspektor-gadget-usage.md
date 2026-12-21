@@ -40,8 +40,12 @@ Omitting namespace uses the configured default, never all namespaces.
 
 `run` waits for a capture (default 10 seconds, maximum 30).
 `start` returns a session ID immediately (default 60 seconds, maximum 300).
-The client allows at most five additional seconds to receive final events and
-close streams after the requested observation time. `get_results` returns the current bounded snapshot. `list_gadgets` lists only
+The client allows a bounded additional 20 seconds for startup and 10 seconds for
+final events and stream cleanup. `run` also remains subject to the server's
+overall request deadline, including preflight; use `start` and `get_results` when
+startup or final batch processing is slow. An exhausted deadline reports
+`failed` with `capture_timeout`, never a successful empty capture.
+`get_results` returns the current bounded snapshot. `list_gadgets` lists only
 sessions owned by this MCP process, with records omitted. `stop` cancels the
 session and waits for cleanup. `operation_status` reports durable mutation status;
 use `get_results` for the capture's running/completed/stopped/failed state.
@@ -71,7 +75,9 @@ namespace, pod, container and label filters because these cannot isolate node IO
 ```
 
 Poll its `operation_id` with `operation_status`, then check runtime readiness before
-capturing. An existing extension is not silently overwritten by `deploy`.
+capturing. `deploy` rejects an extension found during preflight. The provider does
+not expose a documented conditional-create contract, so this check cannot exclude
+a concurrent creation by another process or administrator.
 
 ```json
 {"action":"start","cluster":"dev","gadget_name":"observe_dns","namespace":"app","pod":"checkout-abc","duration_seconds":60,"max_records":100,"request_id":"bfb5e6da-63c7-41b7-82d3-570e44df70de"}
@@ -96,8 +102,13 @@ or replay from silently repeating a capture. Shutdown cancels and joins all work
 A successful start mutation means the local capture was accepted; connection or
 runtime errors subsequently appear in its capture state.
 
-Images come from fixed reviewed names under `ghcr.io/inspektor-gadget/gadget`, with an
-operator-configured version tag (`v0.50.1` by default). No `latest` fallback exists.
+Images come from fixed reviewed names under `mcr.microsoft.com/oss/v2/inspektor-gadget/gadget`, with an
+operator-configured version tag (`v0.56.2` by default). No `latest` fallback exists.
+These are the signed images supported by the Azure extension. The extension's
+image signature verification remains enabled; GHCR images are not substituted.
+The default image version was validated with extension `0.56.2-0`. Older tags,
+including `v0.50.1`, can lack the Notation signatures required by that runtime,
+even when legacy signature tags exist in the registry.
 The extension is installed through a fixed ARM API using the preview release train;
 its runtime version and the pinned gadget image version are separate settings.
 

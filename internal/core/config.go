@@ -129,7 +129,7 @@ func (c *Settings) Normalize() error {
 				g.RuntimeNamespace = "gadget"
 			}
 			if g.ImageVersion == "" {
-				g.ImageVersion = "v0.50.1"
+				g.ImageVersion = "v0.56.2"
 			}
 			if !namespacePattern.MatchString(g.RuntimeNamespace) || !gadgetVersionPattern.MatchString(g.ImageVersion) {
 				return fmt.Errorf("invalid gadget settings for cluster %q", a)

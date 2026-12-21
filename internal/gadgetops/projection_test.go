@@ -57,7 +57,7 @@ func TestPacketProjectionHeadersOnly(t *testing.T) {
 	binary.BigEndian.PutUint16(packet[36:38], 443)
 	copy(packet[54:], "secret")
 	raw, _ := json.Marshal(map[string]any{"k8s": map[string]any{"namespace": "app", "hostnetwork": false}, "payload": hex.EncodeToString(packet)})
-	got, ok := projectEvent(raw, CaptureSpec{Namespace: "app", Image: "ghcr.io/inspektor-gadget/gadget/tcpdump:v0.50.1"})
+	got, ok := projectEvent(raw, CaptureSpec{Namespace: "app", Image: "mcr.microsoft.com/oss/v2/inspektor-gadget/gadget/tcpdump:v0.56.2"})
 	if !ok || !strings.Contains(string(got), `"dst.port":443`) || strings.Contains(string(got), "payload") || strings.Contains(string(got), "secret") {
 		t.Fatalf("incorrect packet projection: %s", got)
 	}

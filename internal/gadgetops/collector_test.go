@@ -26,20 +26,27 @@ import (
 )
 
 func TestPrepareRejectsOpenEndedCaptureBeforeResolvingCluster(t *testing.T) {
-	called := false
-	c := &collector{resolve: func(context.Context, core.ClusterTarget) (*rest.Config, error) { called = true; return nil, nil }}
-	_, err := c.Prepare(context.Background(), core.ClusterTarget{}, CaptureSpec{RuntimeNamespace: "gadget", Image: "docker.io/example/anything", Duration: time.Second})
-	if err == nil || called {
-		t.Fatalf("expected closed image validation before cluster access, err=%v called=%v", err, called)
+	for _, image := range []string{
+		"docker.io/example/anything",
+		"ghcr.io/inspektor-gadget/gadget/trace_dns:v0.56.2",
+		"mcr.microsoft.com/oss/v2/inspektor-gadget/gadget/trace_dns:latest",
+		"mcr.microsoft.com/oss/v2/inspektor-gadget/gadget/unreviewed:v0.56.2",
+	} {
+		called := false
+		c := &collector{resolve: func(context.Context, core.ClusterTarget) (*rest.Config, error) { called = true; return nil, nil }}
+		_, err := c.Prepare(context.Background(), core.ClusterTarget{}, CaptureSpec{RuntimeNamespace: "gadget", Image: image, Duration: time.Second})
+		if err == nil || called {
+			t.Fatalf("expected image validation before cluster access for %q, err=%v called=%v", image, err, called)
+		}
 	}
 }
 
 func TestPrepareBoundsDurationAndParameters(t *testing.T) {
 	c := &collector{resolve: func(context.Context, core.ClusterTarget) (*rest.Config, error) { return nil, nil }}
 	for _, tc := range []CaptureSpec{
-		{RuntimeNamespace: "gadget", Image: "ghcr.io/inspektor-gadget/gadget/trace_dns:v0.50.1", Duration: 500 * time.Millisecond},
-		{RuntimeNamespace: "gadget", Image: "ghcr.io/inspektor-gadget/gadget/trace_dns:v0.50.1", Duration: 6 * time.Minute},
-		{RuntimeNamespace: "gadget", Image: "ghcr.io/inspektor-gadget/gadget/trace_dns:v0.50.1", Duration: time.Second, Params: map[string]string{"bad key": "x"}},
+		{RuntimeNamespace: "gadget", Image: "mcr.microsoft.com/oss/v2/inspektor-gadget/gadget/trace_dns:v0.56.2", Duration: 500 * time.Millisecond},
+		{RuntimeNamespace: "gadget", Image: "mcr.microsoft.com/oss/v2/inspektor-gadget/gadget/trace_dns:v0.56.2", Duration: 6 * time.Minute},
+		{RuntimeNamespace: "gadget", Image: "mcr.microsoft.com/oss/v2/inspektor-gadget/gadget/trace_dns:v0.56.2", Duration: time.Second, Params: map[string]string{"bad key": "x"}},
 	} {
 		if _, err := c.Prepare(context.Background(), core.ClusterTarget{}, tc); err == nil {
 			t.Fatalf("expected validation failure for %+v", tc)
@@ -61,7 +68,7 @@ func (f *protocolFixture) RunGadget(stream api.GadgetManager_RunGadgetServer) er
 		return err
 	}
 	run := request.GetRunRequest()
-	if run == nil || run.ImageName != "ghcr.io/inspektor-gadget/gadget/trace_dns:v0.50.1" || run.Timeout != int64(time.Second) || len(run.Args) != 0 || run.Version != api.VersionGadgetRunProtocol {
+	if run == nil || run.ImageName != "mcr.microsoft.com/oss/v2/inspektor-gadget/gadget/trace_dns:v0.56.2" || run.Timeout != int64(time.Second) || len(run.Args) != 0 || run.Version != api.VersionGadgetRunProtocol {
 		f.t.Errorf("wrong run request: %+v", run)
 	}
 	if f.delay > 0 {
@@ -91,7 +98,7 @@ func TestCollectorBinaryProtocolAndArrayProjection(t *testing.T) {
 		typ   datasource.Type
 		seq   uint32
 		delay time.Duration
-	}{{datasource.TypeSingle, 1, time.Second + 20*time.Millisecond}, {datasource.TypeArray, 1, time.Second + 20*time.Millisecond}, {datasource.TypeSingle, 3, 0}} {
+	}{{datasource.TypeSingle, 1, time.Second + 20*time.Millisecond}, {datasource.TypeArray, 1, 7 * time.Second}, {datasource.TypeSingle, 3, 0}} {
 		typ := tc.typ
 		t.Run(fmt.Sprintf("%d/%d", typ, tc.seq), func(t *testing.T) {
 			ds, err := datasource.New(typ, "fixture")
@@ -155,7 +162,7 @@ func TestCollectorBinaryProtocolAndArrayProjection(t *testing.T) {
 				}
 				return grpc.NewClient("passthrough:///fixture", grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() }), grpc.WithTransportCredentials(insecure.NewCredentials()))
 			}
-			capture := &capture{runtimeNamespace: "gadget", image: "ghcr.io/inspektor-gadget/gadget/trace_dns:v0.50.1", duration: time.Second, pods: []podRef{{name: "gadget-abc", node: "node-a"}}, dial: dial}
+			capture := &capture{runtimeNamespace: "gadget", image: "mcr.microsoft.com/oss/v2/inspektor-gadget/gadget/trace_dns:v0.56.2", duration: time.Second, pods: []podRef{{name: "gadget-abc", node: "node-a"}}, dial: dial}
 			defer func() { _ = capture.Close() }()
 			var events [][]byte
 			err = capture.Run(context.Background(), func(raw []byte) {
@@ -208,7 +215,7 @@ func TestPrepareUsesBudgetAndBindsWorkloadNode(t *testing.T) {
 	}))
 	defer server.Close()
 	c := NewCollector(func(context.Context, core.ClusterTarget) (*rest.Config, error) { return testTLSConfig(server), nil })
-	spec := CaptureSpec{RuntimeNamespace: "gadget", Namespace: "default", Pod: "workload", Image: "ghcr.io/inspektor-gadget/gadget/trace_dns:v0.50.1", Duration: time.Second}
+	spec := CaptureSpec{RuntimeNamespace: "gadget", Namespace: "default", Pod: "workload", Image: "mcr.microsoft.com/oss/v2/inspektor-gadget/gadget/trace_dns:v0.56.2", Duration: time.Second}
 	if _, err := c.Prepare(context.Background(), core.ClusterTarget{}, spec); err == nil || requests.Load() != 0 {
 		t.Fatal("Prepare bypassed budget")
 	}

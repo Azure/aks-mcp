@@ -69,6 +69,21 @@ func testRuntime(t *testing.T) *core.Runtime {
 func newCapture() CaptureInput {
 	return CaptureInput{MutationInput: core.MutationInput{RequestID: uuid.NewString()}, Cluster: "dev", GadgetName: "observe_dns", DurationSeconds: 1}
 }
+
+func TestRunRequestDeadlineIsNotSuccessfulOrUserStopped(t *testing.T) {
+	s := NewService(testRuntime(t), &fakeCollector{}, nil)
+	defer func() { _ = s.Close() }()
+	ctx, cancel := context.WithTimeout(mutationContext("gadget_run"), 50*time.Millisecond)
+	defer cancel()
+	result, err := s.captureMutation(ctx, "gadget_run", newCapture())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := result.Data.Capture
+	if v == nil || v.State != SessionFailed || v.ErrorCode != "capture_timeout" || !result.Partial {
+		t.Fatalf("request deadline misclassified: %+v", result)
+	}
+}
 func mutationContext(op string) context.Context { return core.WithBudget(context.Background(), op) }
 func TestCaptureDryRunAndReplay(t *testing.T) {
 	rt := testRuntime(t)

@@ -8,7 +8,7 @@
       "default_namespace": "app",
       "gadget": {
         "runtime_namespace": "gadget",
-        "image_version": "v0.50.1",
+        "image_version": "v0.56.2",
         "allow_node_observation": false
       }
     }

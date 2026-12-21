@@ -18,15 +18,15 @@ func TestGadgetConfigurationIsExplicitAndImmutable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if target.Gadget.RuntimeNamespace != "gadget" || target.Gadget.ImageVersion != "v0.50.1" {
+	if target.Gadget.RuntimeNamespace != "gadget" || target.Gadget.ImageVersion != "v0.56.2" {
 		t.Fatalf("defaults %+v", target.Gadget)
 	}
 	target.Gadget.ImageVersion = "v9.0.0"
 	again, _ := rt.Target("c")
-	if again.Gadget.ImageVersion != "v0.50.1" {
+	if again.Gadget.ImageVersion != "v0.56.2" {
 		t.Fatal("target mutates runtime")
 	}
-	for _, g := range []GadgetSettings{{ImageVersion: "latest"}, {ImageVersion: "v0.50.1;cmd"}, {RuntimeNamespace: "../x"}, {AllowNodeObservation: true}} {
+	for _, g := range []GadgetSettings{{ImageVersion: "latest"}, {ImageVersion: "v0.56.2;cmd"}, {RuntimeNamespace: "../x"}, {AllowNodeObservation: true}} {
 		target.Gadget = &g
 		config.Clusters["c"] = target
 		if _, err = NewRuntime(config); err == nil {

@@ -165,7 +165,7 @@ func prepareSpec(rt *core.Runtime, in *CaptureInput, background bool) (core.Clus
 	if in.GadgetName == "observe_system_calls" {
 		params["operator.oci.wasm.syscall-filters"] = ""
 	}
-	return t, CaptureSpec{RuntimeNamespace: t.Gadget.RuntimeNamespace, Namespace: in.Namespace, Pod: in.Pod, Container: in.Container, Node: in.Node, Image: "ghcr.io/inspektor-gadget/gadget/" + definition.image + ":" + t.Gadget.ImageVersion, Params: params, Duration: time.Duration(in.DurationSeconds) * time.Second}, limit, nil
+	return t, CaptureSpec{RuntimeNamespace: t.Gadget.RuntimeNamespace, Namespace: in.Namespace, Pod: in.Pod, Container: in.Container, Node: in.Node, Image: "mcr.microsoft.com/oss/v2/inspektor-gadget/gadget/" + definition.image + ":" + t.Gadget.ImageVersion, Params: params, Duration: time.Duration(in.DurationSeconds) * time.Second}, limit, nil
 }
 
 func captureSelector(in []core.LabelMatch) (string, error) {

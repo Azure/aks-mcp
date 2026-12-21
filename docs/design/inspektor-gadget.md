@@ -42,8 +42,11 @@ The local worker starts only after durable dispatch. A replay returns the origin
 session ID, including after process restart when the result buffer no longer exists.
 
 `start` detaches from the tool request cancellation while preserving its budget,
-then adds a maximum five-minute observation deadline and a five-second bounded
-result-drain allowance so final histograms can arrive. It remains owned by the server lifecycle.
+then bounds the total worker lifetime to the observation duration (at most five
+minutes), plus a 20-second startup and 10-second final-result allowance. This
+accommodates image verification and stop-time syscall/histogram batches. Deadline
+expiry is reported as a failed capture, including when the collector deadline
+fires before the service deadline. It remains owned by the server lifecycle.
 `run` also cancels when its caller stops. Sessions are bound to target and immutable
 capture scope. Local stop, TTL, result caps and service shutdown close transport
 resources; stop and shutdown wait for worker cleanup. Remote detached instances and

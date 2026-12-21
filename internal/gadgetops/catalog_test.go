@@ -50,7 +50,7 @@ func TestCaptureScopePolicy(t *testing.T) {
 			input.Node = "n"
 		}
 		_, spec, limit, err := prepareSpec(rt, &input, true)
-		if err != nil || spec.Duration != time.Minute || limit != 100 || spec.Image != "ghcr.io/inspektor-gadget/gadget/"+gadget.image+":v0.50.1" {
+		if err != nil || spec.Duration != time.Minute || limit != 100 || spec.Image != "mcr.microsoft.com/oss/v2/inspektor-gadget/gadget/"+gadget.image+":v0.56.2" {
 			t.Fatalf("%s: spec=%+v limit=%d err=%v", gadget.Name, spec, limit, err)
 		}
 	}

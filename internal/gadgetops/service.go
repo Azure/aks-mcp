@@ -2,6 +2,7 @@ package gadgetops
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -226,7 +227,11 @@ func (s *Service) captureMutation(ctx context.Context, operation string, in Capt
 		select {
 		case <-x.done:
 		case <-ctx.Done():
-			x.stop()
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				x.expire()
+			} else {
+				x.stop()
+			}
 			<-x.done
 		}
 	}
@@ -272,7 +277,7 @@ func (s *Service) startPrepared(ctx context.Context, cluster, gadget string, spe
 	if err := core.DispatchGadget(ctx); err != nil {
 		return nil, err
 	}
-	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), spec.Duration+captureDrainGrace)
+	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), spec.Duration+captureSetupGrace+captureDrainGrace)
 	x := &session{snapshot: SessionSnapshot{SessionID: uuid.NewString(), Cluster: cluster, Namespace: spec.Namespace, GadgetName: gadget, State: SessionRunning, Records: []map[string]any{}, StartedAt: time.Now().UTC()}, cancel: cancel, prepared: prepared, maxRecords: limit, done: make(chan struct{})}
 	s.sessions[x.snapshot.SessionID] = x
 	s.wg.Add(1)
@@ -288,7 +293,7 @@ func (s *Service) startPrepared(ctx context.Context, cluster, gadget string, spe
 			}
 		}()
 		if work.Err() != nil {
-			x.finish(SessionCompleted, "")
+			x.finishRun(work.Err(), nil)
 			return
 		}
 		err := prepared.Run(work, func(raw []byte) {
@@ -296,11 +301,7 @@ func (s *Service) startPrepared(ctx context.Context, cluster, gadget string, spe
 				x.add(event)
 			}
 		})
-		if err != nil && work.Err() == nil {
-			x.finish(SessionFailed, "upstream_unavailable")
-		} else {
-			x.finish(SessionCompleted, "")
-		}
+		x.finishRun(work.Err(), err)
 	}()
 	return x, nil
 }

@@ -60,7 +60,7 @@ func NewCollector(resolve func(context.Context, core.ClusterTarget) (*rest.Confi
 	return &collector{resolve: resolve, dial: defaultDial}
 }
 
-var imageName = regexp.MustCompile(`^ghcr\.io/inspektor-gadget/gadget/(trace_dns|trace_tcp|trace_open|trace_exec|trace_signal|traceloop|top_file|top_tcp|top_blockio|profile_blockio|tcpdump):v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$`)
+var imageName = regexp.MustCompile(`^mcr\.microsoft\.com/oss/v2/inspektor-gadget/gadget/(trace_dns|trace_tcp|trace_open|trace_exec|trace_signal|traceloop|top_file|top_tcp|top_blockio|profile_blockio|tcpdump):v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$`)
 var paramName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,63}$`)
 
 func (c *collector) Prepare(ctx context.Context, target core.ClusterTarget, spec CaptureSpec) (PreparedCapture, error) {
@@ -210,7 +210,9 @@ func (x *capture) Run(ctx context.Context, emit func([]byte)) error {
 	if emit == nil {
 		return core.Invalid("gadget output callback is required")
 	}
-	runCtx, cancel := context.WithTimeout(ctx, x.duration+captureDrainGrace)
+	// The runtime starts its observation timeout after initialization. Leave a
+	// bounded allowance for image verification/loading and final batch emission.
+	runCtx, cancel := context.WithTimeout(ctx, x.duration+captureSetupGrace+captureDrainGrace)
 	defer cancel()
 	x.mu.Lock()
 	if x.closed || x.started {
@@ -243,6 +245,11 @@ func (x *capture) Run(ctx context.Context, emit func([]byte)) error {
 	}
 	wg.Wait()
 	close(errs)
+	// Preserve deadline identity even if this inner deadline wins the race with
+	// the service deadline. A truncated final batch is never a successful capture.
+	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
 	for err := range errs {
 		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, io.EOF) {
 			return core.SafeError(err)

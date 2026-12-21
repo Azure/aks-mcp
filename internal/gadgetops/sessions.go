@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 )
@@ -13,7 +14,8 @@ const (
 	maxRecords        = 1000
 	maxBytes          = 256 << 10
 	sessionRetention  = 10 * time.Minute
-	captureDrainGrace = 5 * time.Second
+	captureSetupGrace = 20 * time.Second
+	captureDrainGrace = 10 * time.Second
 )
 
 type SessionState string
@@ -40,6 +42,7 @@ type SessionSnapshot struct {
 type session struct {
 	events            []json.RawMessage
 	stopRequested     bool
+	timedOut          bool
 	mu                sync.Mutex
 	snapshot          SessionSnapshot
 	cancel            context.CancelFunc
@@ -58,6 +61,24 @@ func (s *session) stop() {
 	s.mu.Unlock()
 	s.cancel()
 	s.closeCapture()
+}
+func (s *session) expire() {
+	s.mu.Lock()
+	s.timedOut = true
+	s.mu.Unlock()
+	s.cancel()
+	s.closeCapture()
+}
+
+func (s *session) finishRun(contextErr, runErr error) {
+	switch {
+	case errors.Is(contextErr, context.DeadlineExceeded), errors.Is(runErr, context.DeadlineExceeded):
+		s.finish(SessionFailed, "capture_timeout")
+	case runErr != nil && contextErr == nil:
+		s.finish(SessionFailed, "upstream_unavailable")
+	default:
+		s.finish(SessionCompleted, "")
+	}
 }
 func (s *session) add(raw json.RawMessage) {
 	s.mu.Lock()
@@ -84,8 +105,11 @@ func (s *session) finish(state SessionState, code string) {
 		return
 	}
 	now := time.Now().UTC()
+	if s.timedOut {
+		state, code = SessionFailed, "capture_timeout"
+	}
 	if s.stopRequested {
-		state = SessionStopped
+		state, code = SessionStopped, ""
 	}
 	s.snapshot.State = state
 	s.snapshot.ErrorCode = code
