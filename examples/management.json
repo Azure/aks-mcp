@@ -1,0 +1,90 @@
+{
+  "toolsets": [
+    "aks",
+    "kubernetes",
+    "monitor"
+  ],
+  "timeout_seconds": 60,
+  "subscriptions": {
+    "development": "00000000-0000-0000-0000-000000000000"
+  },
+  "clusters": {
+    "development": {
+      "resource_id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example/providers/Microsoft.ContainerService/managedClusters/example",
+      "kube_context": "example",
+      "default_namespace": "default",
+      "namespaces": [
+        "default"
+      ],
+      "allow_cluster_scoped": false
+    }
+  },
+  "fleets": {},
+  "applications": {},
+  "access_level": "admin",
+  "profiles": {
+    "approved-api-image": {
+      "kind": "image",
+      "targets": [
+        "development"
+      ],
+      "spec": {
+        "image": "registry.example.com/api:approved"
+      }
+    },
+    "api-deployment": {
+      "kind": "kubernetes/Deployment",
+      "targets": [
+        "development"
+      ],
+      "min_replicas": 1,
+      "max_replicas": 5,
+      "spec": {
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "metadata": {
+          "labels": {
+            "app": "api"
+          }
+        },
+        "spec": {
+          "replicas": 2,
+          "selector": {
+            "matchLabels": {
+              "app": "api"
+            }
+          },
+          "template": {
+            "metadata": {
+              "labels": {
+                "app": "api"
+              }
+            },
+            "spec": {
+              "containers": [
+                {
+                  "name": "api",
+                  "image": "registry.example.com/api:approved"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "user-nodepool": {
+      "kind": "aks/nodepool",
+      "targets": [
+        "development"
+      ],
+      "spec": {
+        "properties": {
+          "count": 2,
+          "vmSize": "Standard_D4s_v5",
+          "mode": "User",
+          "osType": "Linux"
+        }
+      }
+    }
+  }
+}

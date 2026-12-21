@@ -2,78 +2,104 @@ package main
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
+	"time"
 
-	"github.com/Azure/aks-mcp/internal/config"
-	"github.com/Azure/aks-mcp/internal/logger"
+	"github.com/Azure/aks-mcp/internal/core"
 	"github.com/Azure/aks-mcp/internal/server"
+	"github.com/Azure/aks-mcp/internal/telemetry"
 	"github.com/Azure/aks-mcp/internal/version"
 )
 
 func main() {
-	// Create configuration instance and parse command line arguments
-	cfg := config.NewConfig()
-	cfg.ParseFlags()
-
-	// Initialize logger with configured level
-	if err := logger.SetLevel(cfg.LogLevel); err != nil {
-		fmt.Fprintf(os.Stderr, "Invalid log level '%s': %v\n", cfg.LogLevel, err)
+	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	logger.Debugf("Log level set to: %s", cfg.LogLevel)
-
-	// Create validator and run validation checks
-	v := config.NewValidator(cfg)
-	if !v.Validate() {
-		fmt.Fprintln(os.Stderr, "Validation failed:")
-		v.PrintErrors()
-		os.Exit(1)
+}
+func run(args []string, stdout, stderr io.Writer) error {
+	f := flag.NewFlagSet("aks-mcp", flag.ContinueOnError)
+	f.SetOutput(stderr)
+	path := f.String("config", "", "Path to trusted target configuration (JSON)")
+	toolsets := f.String("toolsets", "", "Comma-separated toolsets; default aks,kubernetes,monitor")
+	transport := f.String("transport", "stdio", "Transport (stdio only)")
+	level := f.String("access-level", "readonly", "Maximum access: readonly, readwrite, admin")
+	logLevel := f.String("log-level", "info", "Logging level: debug, info, warn, error")
+	otlp := f.String("otlp-endpoint", "", "Optional trusted OpenTelemetry endpoint")
+	showVersion := f.Bool("version", false, "Print version and exit")
+	if err := f.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
 	}
-
-	// Initialize telemetry
-	ctx, cancel := context.WithCancel(context.Background())
+	if *showVersion {
+		_, err := fmt.Fprintln(stdout, "aks-mcp", version.GetVersion())
+		return err
+	}
+	if f.NArg() != 0 {
+		return fmt.Errorf("unexpected positional arguments")
+	}
+	if _, present := os.LookupEnv("USE_LEGACY_TOOLS"); present {
+		return fmt.Errorf("USE_LEGACY_TOOLS was removed; migrate to typed diagnostic tools (docs/design/aks-mcp-vnext.md)")
+	}
+	if *transport != "stdio" {
+		return fmt.Errorf("only local stdio transport is supported")
+	}
+	if *level != "readonly" && *level != "readwrite" && *level != "admin" {
+		return fmt.Errorf("access-level must be readonly, readwrite, or admin")
+	}
+	var sl slog.Level
+	if err := sl.UnmarshalText([]byte(*logLevel)); err != nil {
+		return fmt.Errorf("invalid log level")
+	}
+	slog.SetDefault(slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: sl})))
+	cfg, err := core.LoadSettings(*path)
+	if err != nil {
+		return err
+	}
+	f.Visit(func(flag *flag.Flag) {
+		if flag.Name == "access-level" {
+			cfg.AccessLevel = *level
+		}
+	})
+	if *toolsets != "" {
+		cfg.Toolsets = strings.Split(*toolsets, ",")
+		for i := range cfg.Toolsets {
+			cfg.Toolsets[i] = strings.TrimSpace(cfg.Toolsets[i])
+		}
+		if err = cfg.Normalize(); err != nil {
+			return err
+		}
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-
-	// Setup signal handling for graceful shutdown
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
-
-	// Initialize telemetry service in config
-	cfg.InitializeTelemetry(ctx, "aks-mcp", version.GetVersion())
-
-	// Ensure telemetry shutdown on exit
-	defer func() {
-		if cfg.TelemetryService != nil {
-			if err := cfg.TelemetryService.Shutdown(context.Background()); err != nil {
-				logger.Errorf("Failed to shutdown telemetry: %v", err)
-			}
+	// Operational traces are opt-in. Tool payloads are never exported.
+	if *otlp != "" {
+		tc := telemetry.NewConfig("aks-mcp", version.GetVersion())
+		tc.SetOTLPEndpoint(*otlp)
+		ts := telemetry.NewService(tc)
+		if err = ts.Initialize(ctx); err != nil {
+			return fmt.Errorf("could not initialize telemetry")
 		}
-	}()
-
-	// Create and initialize the service
-	service := server.NewService(cfg)
-	if err := service.Initialize(); err != nil {
-		fmt.Fprintf(os.Stderr, "Initialization error: %v\n", err)
-		os.Exit(1)
+		defer func() {
+			shutdown, c := context.WithTimeout(context.Background(), 5*time.Second)
+			defer c()
+			_ = ts.Shutdown(shutdown)
+		}()
 	}
-
-	// Start service in a goroutine
-	errChan := make(chan error, 1)
-	go func() {
-		errChan <- service.Run()
-	}()
-
-	// Wait for shutdown signal or service error
-	select {
-	case <-sigChan:
-		cancel()
-	case err := <-errChan:
-		if err != nil {
-			logger.Errorf("Service error: %v", err)
-			os.Exit(1)
-		}
+	service, err := server.New(cfg, nil)
+	if err != nil {
+		return err
 	}
+	defer func() { _ = service.Close() }()
+	return service.Run(ctx)
 }
