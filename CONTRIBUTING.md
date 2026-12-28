@@ -1,7 +1,8 @@
 # Contributing to AKS-MCP
 
-Read [the design and tool contract](docs/design/aks-mcp-vnext.md) before changing a
-capability. The supported runtime is a local, single-user, stdio diagnostic service.
+Read [the design and tool contract](docs/design/scoped-management.md) before changing a
+capability. The supported runtime is a local, single-user, stdio service for scoped
+diagnostics and management.
 
 ## Build and validate
 
@@ -15,7 +16,9 @@ go build ./cmd/aks-mcp
 make security
 ```
 
-`make security` uses the pinned Gosec version and policy used by CI. It is also
+`make security` uses pinned Gosec and govulncheck versions and the same policy as CI.
+Gosec checks source patterns; govulncheck checks reachable dependency and Go standard
+library vulnerabilities against the Go vulnerability database. The target is also
 included in `make check` and `make ci`. Investigate each finding; document any
 false positive at the specific call site with its enforced trust boundary.
 Do not exclude security rules globally to make a check pass.

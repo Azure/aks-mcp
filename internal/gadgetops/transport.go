@@ -15,11 +15,11 @@ import (
 	"github.com/Azure/aks-mcp/internal/core"
 	api "github.com/inspektor-gadget/inspektor-gadget/pkg/gadget-service/api"
 	v1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/util/httpstream"
-	spdystream "k8s.io/apimachinery/pkg/util/httpstream/spdy"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/portforward"
+	"k8s.io/streaming/pkg/httpstream"
+	spdystream "k8s.io/streaming/pkg/httpstream/spdy"
 )
 
 // streamConn adapts an upgraded HTTP connection or SPDY stream without exposing

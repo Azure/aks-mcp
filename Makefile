@@ -8,7 +8,9 @@ SHELLFLAGS := -eo pipefail -c
 # Variables
 BINARY_NAME = aks-mcp
 MAIN_PATH = ./cmd/aks-mcp
-GOSEC_VERSION = v2.24.0
+GOSEC_VERSION = v2.31.0
+GOVULNCHECK_VERSION = v1.8.0
+GOLANGCI_LINT_VERSION = v2.16.0
 
 # Version information
 # Version is automatically derived from git tags using 'git describe --tags --always --dirty'
@@ -108,24 +110,17 @@ vet: ## Run go vet
 .PHONY: lint
 lint: ## Run golangci-lint
 	@echo "==> Running golangci-lint..."
-	@if ! command -v golangci-lint >/dev/null 2>&1; then \
-		echo "golangci-lint not found. Installing..."; \
-		go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest; \
-	fi
-	@$$(go env GOPATH)/bin/golangci-lint run --timeout=5m
+	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run --timeout=5m
 
 .PHONY: lint-fix
 lint-fix: ## Run golangci-lint with auto-fix
 	@echo "==> Running golangci-lint with auto-fix..."
-	@if ! command -v golangci-lint >/dev/null 2>&1; then \
-		echo "golangci-lint not found. Installing..."; \
-		go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest; \
-	fi
-	@$$(go env GOPATH)/bin/golangci-lint run --fix --timeout=5m
+	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run --fix --timeout=5m
 
 .PHONY: security
-security: ## Run the pinned security scanner with the CI policy
+security: ## Run pinned source and dependency security scanners with the CI policy
 	go run github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION) -severity=medium -exclude-dir=test/e2e ./...
+	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
 ##@ Release
 

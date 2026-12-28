@@ -5,7 +5,8 @@ Azure APIs and Kubernetes client-go directly rather than accepting CLI commands.
 
 ## Configure and run
 
-Build with `go build -o aks-mcp ./cmd/aks-mcp`. Copy and edit
+Use Go 1.27.5 or a newer supported patch release and build with
+`go build -o aks-mcp ./cmd/aks-mcp`. Copy and edit
 [examples/diagnostics.json](examples/diagnostics.json) with your trusted target aliases,
 Azure resource IDs and permitted namespaces. Kubernetes contexts are optional.
 
@@ -119,6 +120,7 @@ go test ./...
 go test -race ./...
 go vet ./...
 go build ./cmd/aks-mcp
+make security
 ```
 
 Tests use injected credentials and local/fake API transports. They do not require
