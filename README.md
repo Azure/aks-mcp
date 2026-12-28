@@ -85,8 +85,9 @@ from the previous 33 names. The [initial diagnostic catalog](docs/design/aks-mcp
 documents existing read DTOs and parameter limits. Two built-in prompts help identify
 a target and investigate cluster health.
 
-Each call has a maximum 60-second deadline (Gadget background sessions have a separate
-maximum five-minute lifetime), bounded provider requests and results, and scoped
+Each call has a maximum 60-second deadline (Gadget background captures allow up to
+five minutes of observation plus 20 seconds for setup and 10 seconds for final
+draining), bounded provider requests and results, and scoped
 pagination. Unknown arguments are rejected. Tool output is projected diagnostic data,
 not raw Kubernetes manifests or SDK objects. Operational logs go to stderr without
 request/response bodies; `--otlp-endpoint` enables optional tracing.

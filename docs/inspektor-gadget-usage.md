@@ -79,6 +79,14 @@ capturing. `deploy` rejects an extension found during preflight. The provider do
 not expose a documented conditional-create contract, so this check cannot exclude
 a concurrent creation by another process or administrator.
 
+`undeploy` requires all local captures to finish and blocks new captures while
+removal is in progress. A confirmed rejection releases that block. If a dispatched
+deletion has an uncertain outcome (`unknown`), the block remains for the lifetime
+of this process; `operation_status` does not retry or reconcile an unknown write.
+An operator must check the actual extension state before restarting the MCP
+process to resume capture admission. The durable ledger still prevents replay of
+the original deletion after restart.
+
 ```json
 {"action":"start","cluster":"dev","gadget_name":"observe_dns","namespace":"app","pod":"checkout-abc","duration_seconds":60,"max_records":100,"request_id":"bfb5e6da-63c7-41b7-82d3-570e44df70de"}
 ```
