@@ -278,3 +278,47 @@ func TestProviderPanicLeavesDurableOutcome(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalMutationRejectsRebindingAfterRestart(t *testing.T) {
+	for _, field := range []string{"context", "kubeconfig"} {
+		t.Run(field, func(t *testing.T) {
+			cfg := Settings{AccessLevel: "readwrite", Toolsets: []string{"kubernetes"}, StateDir: t.TempDir(),
+				Kubeconfig: "/operator/first-config", Clusters: map[string]ClusterTarget{"local": {KubeContext: "first"}}}
+			rt, err := NewRuntime(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = rt.Close() }()
+			calls := 0
+			prepare := func(context.Context) (MutationPlan, error) { return MutationPlan{Resource: "deployment/api"}, nil }
+			apply := func(context.Context, MutationPlan) (MutationResult, string, error) {
+				calls++
+				return MutationResult{Status: "succeeded"}, "", nil
+			}
+			in := MutationInput{RequestID: uuid.NewString()}
+			first, err := RunMutation(context.Background(), rt, "k8s_scale", "local", in, in, prepare, apply)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = rt.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if field == "context" {
+				cfg.Clusters["local"] = ClusterTarget{KubeContext: "second"}
+			} else {
+				cfg.Kubeconfig = "/operator/second-config"
+			}
+			rebound, err := NewRuntime(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = rebound.Close() }()
+			if _, err = RunMutation(context.Background(), rebound, "k8s_scale", "local", in, in, prepare, apply); err == nil || calls != 1 {
+				t.Fatal("rebound target accepted replay", err, calls)
+			}
+			if _, err = rebound.OperationStatus(context.Background(), "kubernetes", "local", first.Data.OperationID, nil); err == nil {
+				t.Fatal("rebound target exposed previous operation")
+			}
+		})
+	}
+}

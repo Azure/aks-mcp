@@ -23,7 +23,7 @@ type GadgetSettings struct {
 type ClusterTarget struct {
 	Gadget               *GadgetSettings `json:"gadget,omitempty"`
 	AccessLevel          string          `json:"access_level,omitempty"`
-	ResourceID           string          `json:"resource_id"`
+	ResourceID           string          `json:"resource_id,omitempty"`
 	KubeContext          string          `json:"kube_context,omitempty"`
 	KubernetesConnection string          `json:"kubernetes_connection,omitempty"`
 	Namespaces           []string        `json:"namespaces,omitempty"`
@@ -45,6 +45,15 @@ func (t ClusterTarget) KubernetesMode() string {
 		return "kubeconfig"
 	}
 	return "aks"
+}
+
+// RequireAzureBinding distinguishes local Kubernetes targets from AKS resources
+// before any Azure authentication or provider request can take place.
+func (t ClusterTarget) RequireAzureBinding() error {
+	if t.ResourceID == "" {
+		return Error("capability_unavailable", "target has no Azure resource binding; configure resource_id to use this operation")
+	}
+	return nil
 }
 
 type FleetTarget struct {
@@ -158,13 +167,20 @@ func (c *Settings) Normalize() error {
 		if !aliasPattern.MatchString(a) {
 			return fmt.Errorf("invalid cluster alias %q", a)
 		}
-		id, e := parseID(t.ResourceID, "Microsoft.ContainerService/managedClusters")
-		if e != nil {
-			return fmt.Errorf("cluster %s: %w", a, e)
+		if t.ResourceID == "" {
+			if t.KubernetesMode() != "kubeconfig" {
+				return fmt.Errorf("cluster %q requires resource_id unless it uses an explicit kubeconfig context", a)
+			}
+			t.SubscriptionID, t.ResourceGroup, t.Name = "", "", ""
+		} else {
+			id, e := parseID(t.ResourceID, "Microsoft.ContainerService/managedClusters")
+			if e != nil {
+				return fmt.Errorf("cluster %s: %w", a, e)
+			}
+			t.SubscriptionID = id.SubscriptionID
+			t.ResourceGroup = id.ResourceGroupName
+			t.Name = id.Name
 		}
-		t.SubscriptionID = id.SubscriptionID
-		t.ResourceGroup = id.ResourceGroupName
-		t.Name = id.Name
 		if t.DefaultNamespace == "" {
 			t.DefaultNamespace = "default"
 		}

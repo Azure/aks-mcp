@@ -67,7 +67,7 @@ func RegisterWithProvider(s *mcp.Server, rt *core.Runtime, p Provider) error {
 	if s == nil || rt == nil || p == nil {
 		return core.Error("internal_error", "Azure operation dependencies are not configured")
 	}
-	if e := core.Register[SubscriptionInput, Page[TargetSummary]](s, rt, "aks_targets_list", "aks", "List operator-configured AKS targets.", func(ctx context.Context, i SubscriptionInput) (core.Result[Page[TargetSummary]], error) {
+	if e := core.Register[SubscriptionInput, Page[TargetSummary]](s, rt, "aks_targets_list", "discovery", "List operator-configured cluster targets.", func(ctx context.Context, i SubscriptionInput) (core.Result[Page[TargetSummary]], error) {
 		if e := i.Validate(); e != nil {
 			return core.Result[Page[TargetSummary]]{}, e
 		}

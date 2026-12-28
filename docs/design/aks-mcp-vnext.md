@@ -33,7 +33,8 @@ Helm/Cilium/Hubble wrappers are absent. They cannot be enabled by a legacy flag.
 Targets are immutable aliases declared in a trusted JSON configuration passed with
 `--config`. See [the configuration example](../../examples/diagnostics.json).
 
-- A cluster binds an AKS resource ID, optional trusted Kubernetes context, namespace
+- A cluster binds an AKS resource ID (optional with an explicit local kubeconfig
+  context; see [the current connection design](scoped-management.md#runtime-aks-connections)), namespace
   policy, and permitted related resources. Azure-only targets are valid.
 - A Fleet binds its ARM resource ID and optional hub context. Placement queries require
   that hub and explicit cluster-scoped permission.

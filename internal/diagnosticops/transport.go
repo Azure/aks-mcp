@@ -101,7 +101,7 @@ func target(rt *core.Runtime, alias string) (core.ClusterTarget, error) {
 	if alias == "" {
 		return core.ClusterTarget{}, core.Invalid("cluster is required")
 	}
-	return rt.Target(alias)
+	return rt.AzureTarget(alias)
 }
 func resourceURL(t core.ClusterTarget, suffix string) string {
 	return "https://management.azure.com" + strings.TrimSuffix(t.ResourceID, "/") + suffix

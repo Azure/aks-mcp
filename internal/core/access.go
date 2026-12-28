@@ -59,8 +59,10 @@ func (c Settings) validateProfiles() error {
 				if _, ok := c.Fleets[target]; !ok {
 					return fmt.Errorf("profile %q references unknown fleet", alias)
 				}
-			} else if _, ok := c.Clusters[target]; !ok {
+			} else if t, ok := c.Clusters[target]; !ok {
 				return fmt.Errorf("profile %q references unknown cluster", alias)
+			} else if strings.HasPrefix(p.Kind, "aks/") && t.ResourceID == "" {
+				return fmt.Errorf("profile %q requires an Azure resource binding for cluster %q", alias, target)
 			}
 		}
 	}

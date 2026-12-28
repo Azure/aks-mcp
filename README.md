@@ -22,8 +22,9 @@ Azure resource IDs and permitted namespaces. Kubernetes contexts are optional.
 }
 ```
 
-Authentication uses the Azure SDK credential chain, including an existing local
-`az login` when configured. Without a `kube_context`, Kubernetes connects on demand
+Azure authentication uses the Azure SDK credential chain, initialized only when
+an operation needs an Azure token, including an existing local `az login` when
+configured. Without a `kube_context`, Kubernetes connects on demand
 to the configured AKS resource using the same Azure identity. The server reads AKS
 user connection information into memory; it never returns credentials to the model,
 writes kubeconfig, executes returned plugins, or falls back to admin credentials.
@@ -36,6 +37,36 @@ the optional top-level `kubeconfig` sets its path. Local exec credential plugins
 remain trusted operator configuration. This mode never falls back to Azure if the
 context is unavailable. Set a target's `kubernetes_connection` to `disabled` to
 permit Azure management only. The service does not log in or change accounts/contexts.
+
+### Kubernetes without Azure management access
+
+Use [examples/kubernetes.json](examples/kubernetes.json), set `kubeconfig` and
+`kube_context` to your existing local configuration, and choose permitted namespaces:
+
+```sh
+./aks-mcp --config /absolute/path/to/kubernetes.json
+# Enable fixed Kubernetes modifications, or use admin for lifecycle operations:
+./aks-mcp --config /absolute/path/to/kubernetes.json --access-level readwrite
+```
+
+This mode needs neither `resource_id` nor an Azure subscription or Azure management
+permission. The MCP server does not initialize Azure credentials for discovery or
+local Kubernetes calls. The kubeconfig identity must still authenticate to the API
+server and have the required Kubernetes permissions. An Entra-based kubeconfig may
+still require its configured login/plugin; this does not grant Azure management access.
+
+`aks_targets` remains available with only the `kubernetes` toolset. Local targets
+report `has_azure:false` and `has_kubernetes:true`; absent Azure resource metadata is
+omitted. These flags describe configuration, not effective permissions or readiness.
+Readonly exposes `aks_targets`, `k8s_inspect` and `k8s_logs`; `readwrite` adds
+`k8s_modify`, and `admin` also adds `k8s_admin`. Creation and image changes require
+approved profiles just as for AKS targets.
+
+If Azure toolsets are also enabled, AKS resource operations on a local target return
+`capability_unavailable` before authentication. To use those operations, also configure
+its AKS `resource_id` and grant Azure permissions. Application telemetry uses its own
+configured Application Insights resource and Azure permissions, independently of the
+cluster's Azure binding. Fleet configuration still requires its Azure resource ID.
 
 ## Create a cluster and deploy an application
 

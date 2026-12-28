@@ -41,6 +41,9 @@ func NewExtensionProvider(credential azcore.TokenCredential) *ExtensionProvider 
 }
 
 func extensionPath(target core.ClusterTarget) (string, error) {
+	if err := target.RequireAzureBinding(); err != nil {
+		return "", err
+	}
 	p := strings.TrimSuffix(target.ResourceID, "/")
 	parts := strings.Split(strings.Trim(p, "/"), "/")
 	if len(parts) != 8 || !strings.EqualFold(parts[0], "subscriptions") || parts[1] == "" ||

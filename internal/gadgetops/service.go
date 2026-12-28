@@ -60,6 +60,12 @@ func (s *Service) target(operation, cluster string) (core.ClusterTarget, error) 
 	if t.Gadget == nil {
 		return t, core.Error("scope_denied", "Gadget is not enabled for this target")
 	}
+	switch operation {
+	case "gadget_is_deployed", "gadget_deploy", "gadget_undeploy":
+		if err := t.RequireAzureBinding(); err != nil {
+			return t, err
+		}
+	}
 	return t, nil
 }
 
@@ -123,6 +129,9 @@ func Register(server *mcp.Server, s *Service) error {
 				return s.rt.OperationStatus(ctx, "gadget", in.Cluster, in.OperationID, func(ctx context.Context, r core.OperationRecord) (core.MutationResult, error) {
 					if r.Operation != "gadget_deploy" && r.Operation != "gadget_undeploy" {
 						return core.MutationResult{}, core.Error("scope_denied", "operation is not an extension mutation")
+					}
+					if err := t.RequireAzureBinding(); err != nil {
+						return core.MutationResult{}, err
 					}
 					if s.extensions == nil {
 						return core.MutationResult{}, core.Error("capability_unavailable", "extension provider unavailable")

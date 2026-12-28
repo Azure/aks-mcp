@@ -42,7 +42,10 @@ func (r *Runtime) Settings() Settings {
 	_ = c.Normalize()
 	return c
 }
-func (r *Runtime) Enabled(toolset string) bool { return slices.Contains(r.settings.Toolsets, toolset) }
+func (r *Runtime) Enabled(toolset string) bool {
+	// Discovery is an internal, always-on capability; it never accesses a provider.
+	return toolset == "discovery" || slices.Contains(r.settings.Toolsets, toolset)
+}
 func (r *Runtime) Target(alias string) (ClusterTarget, error) {
 	t, ok := r.settings.Clusters[alias]
 	if !ok {
@@ -54,6 +57,13 @@ func (r *Runtime) Target(alias string) (ClusterTarget, error) {
 		t.Gadget = &g
 	}
 	return t, nil
+}
+func (r *Runtime) AzureTarget(alias string) (ClusterTarget, error) {
+	t, err := r.Target(alias)
+	if err != nil {
+		return t, err
+	}
+	return t, t.RequireAzureBinding()
 }
 func (r *Runtime) Fleet(alias string) (FleetTarget, error) {
 	t, ok := r.settings.Fleets[alias]

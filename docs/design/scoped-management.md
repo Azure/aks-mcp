@@ -13,6 +13,7 @@ manifest, URL, API version, identity or credential parameter.
 
 | Enabled toolsets | readonly | readwrite | admin |
 | --- | ---: | ---: | ---: |
+| Kubernetes only | 3 | 4 | 5 |
 | Default: aks, kubernetes, monitor | 7 | 9 | 11 |
 | All six standard toolsets | 10 | 13 | 16 |
 | All seven, including optional gadget | 11 | 14 | 17 |
@@ -38,7 +39,9 @@ permissions, arguments and session lifecycle are defined in the
 
 ### Read operations and migration
 
-`aks_targets` uses `kind=cluster|fleet`, defaulting to `cluster`. The Fleet branch
+`aks_targets` uses `kind=cluster|fleet`, defaulting to `cluster`. Cluster discovery
+is always available, including when the AKS toolset is disabled; it reads trusted
+configuration without contacting Azure or Kubernetes. The Fleet branch
 requires the Fleet toolset. `k8s_logs` and `aks_app_telemetry` have no discriminator.
 All other tools require `action`. Parameters and diagnostic DTOs from the initial
 catalog remain unchanged unless specified below. Old names are internal operation
@@ -209,6 +212,23 @@ When omitted, an explicit `kube_context` selects `kubeconfig`; otherwise the def
 is `aks`. Explicit `aks` rejects a local context, and `kubeconfig` requires one.
 Operators migrating an Azure-only target must select `disabled` if Kubernetes
 access is not intended. `has_kubernetes` reports configured capability only.
+
+In `kubeconfig` mode, `resource_id` is optional. An explicit context is mandatory;
+the server never implicitly selects the kubeconfig's current context. Nonempty
+resource IDs are still validated as AKS IDs. Without a resource ID, discovery
+reports `has_azure:false` and omits Azure resource metadata. `has_azure` reports a
+configured binding, not permission or resource existence. AKS management,
+cluster-bound Azure diagnostics and Fleet member addition reject such a target with
+`capability_unavailable` before token acquisition or provider access. AKS profiles
+cannot bind to local-only targets; Kubernetes and image profiles can.
+
+Azure credentials are initialized on the first token request. Local discovery and
+Kubernetes calls work even without valid Azure credential configuration. Local
+kubeconfig authentication (including any trusted exec plugin) and Kubernetes RBAC
+remain required. Application Insights telemetry uses its own configured resource
+binding and can coexist with a local-only cluster. Fleet resource IDs remain required.
+Gadget captures can use an existing local runtime, while Azure extension management
+requires an AKS binding. See [the Kubernetes-only example](../../examples/kubernetes.json).
 
 In `aks` mode, authorized Kubernetes calls resolve a connection from the configured
 ARM resource ID, using a fixed resource GET and `listClusterUserCredential` POST.

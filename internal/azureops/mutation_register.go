@@ -52,7 +52,7 @@ func registerARM[I any](s *mcp.Server, m management, id string, selectAction fun
 	})
 }
 func (m management) cluster(alias, pool, method string) (armAction, error) {
-	t, e := m.rt.Target(alias)
+	t, e := m.rt.AzureTarget(alias)
 	if e != nil {
 		return armAction{}, e
 	}
@@ -91,6 +91,9 @@ func RegisterMutations(s *mcp.Server, rt *core.Runtime, p *ARMProvider) error {
 	registrations := []func() error{
 		func() error {
 			return core.Register(s, rt, "aks_operation_status", "aks", "Read a persisted AKS operation.", func(ctx context.Context, in clusterOperationStatus) (core.Result[core.MutationResult], error) {
+				if _, err := rt.AzureTarget(in.Cluster); err != nil {
+					return core.Result[core.MutationResult]{}, err
+				}
 				return rt.OperationStatus(ctx, "aks", in.Cluster, in.OperationID, func(ctx context.Context, r core.OperationRecord) (core.MutationResult, error) {
 					return p.PollARM(ctx, r.PollReference)
 				})
@@ -238,7 +241,7 @@ func RegisterMutations(s *mcp.Server, rt *core.Runtime, p *ARMProvider) error {
 				if e != nil {
 					return a, e
 				}
-				t, e := rt.Target(in.Cluster)
+				t, e := rt.AzureTarget(in.Cluster)
 				if e != nil {
 					return a, e
 				}

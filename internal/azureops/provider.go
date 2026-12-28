@@ -37,9 +37,10 @@ type TargetSummary struct {
 	AllowClusterScoped   bool                  `json:"allow_cluster_scoped"`
 	Applications         []string              `json:"applications"`
 	Alias                string                `json:"alias"`
-	ResourceID           string                `json:"resource_id"`
-	SubscriptionID       string                `json:"subscription_id"`
-	Name                 string                `json:"name"`
+	ResourceID           string                `json:"resource_id,omitempty"`
+	SubscriptionID       string                `json:"subscription_id,omitempty"`
+	Name                 string                `json:"name,omitempty"`
+	HasAzure             bool                  `json:"has_azure"`
 	HasKubernetes        bool                  `json:"has_kubernetes"`
 }
 type ClusterSummary struct {

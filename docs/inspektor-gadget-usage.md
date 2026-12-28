@@ -14,6 +14,13 @@ Azure and Kubernetes RBAC remain authoritative. Kubernetes connections use the s
 on-demand AKS connection as other tools, or the operator-configured local context.
 No CLI process, credential export, kubeconfig rewrite or server restart is needed.
 
+With a local `kube_context`, the cluster's `resource_id` may be omitted. Captures,
+session access and capture operation status then use the existing Gadget runtime
+without Azure management permissions. `is_deployed`, `deploy` and `undeploy` manage
+the Azure extension and require an AKS resource binding and Azure permissions.
+Enable `kubernetes` alongside `gadget` if Kubernetes inspection is also needed;
+`aks_targets` remains available with either toolset.
+
 ## Actions and parameters
 
 All calls use `action`. Parameters marked `?` are optional. Every write requires a
