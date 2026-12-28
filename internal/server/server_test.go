@@ -112,6 +112,9 @@ func TestPublicParameterCatalog(t *testing.T) {
 		"aks_fleets_list": "subscription page_size cursor", "aks_fleet_get": "fleet", "aks_fleet_members_list": "fleet page_size cursor", "aks_fleet_member_get": "fleet member", "aks_fleet_update_runs_list": "fleet page_size cursor", "aks_fleet_update_run_get": "fleet update_run", "aks_fleet_update_strategies_list": "fleet page_size cursor", "aks_fleet_update_strategy_get": "fleet update_strategy", "aks_fleet_placements_list": "fleet labels page_size cursor", "aks_fleet_placement_get": "fleet placement",
 	}
 
+	required["aks_operations_list"] = "cluster status page_size cursor"
+	required["k8s_operations_list"] = "cluster status page_size cursor"
+	required["aks_fleet_operations_list"] = "fleet status page_size cursor"
 	required["aks_operation_status"] = "cluster operation_id"
 	required["aks_fleet_operation_status"] = "fleet operation_id"
 	required["k8s_operation_status"] = "cluster operation_id"

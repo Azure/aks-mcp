@@ -55,30 +55,26 @@ func extensionPath(target core.ClusterTarget) (string, error) {
 	return p + "/providers/Microsoft.KubernetesConfiguration/extensions/" + extensionName, nil
 }
 
-func (p *ExtensionProvider) request(ctx context.Context, method string, path string, body any) (int, []byte, error) {
-	return p.requestVersion(ctx, method, path, body, extensionAPIVersion)
-}
-
-func (p *ExtensionProvider) requestVersion(ctx context.Context, method string, path string, body any, apiVersion string) (int, []byte, error) {
+func (p *ExtensionProvider) requestVersionMeta(ctx context.Context, method string, path string, body any, apiVersion string) (int, []byte, http.Header, error) {
 	if p == nil || p.credential == nil {
-		return 0, nil, core.Error("upstream_unauthorized", "Azure credential is not configured")
+		return 0, nil, nil, core.Error("upstream_unauthorized", "Azure credential is not configured")
 	}
 	token, err := p.credential.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{"https://management.azure.com/.default"}})
 	if err != nil {
-		return 0, nil, core.SafeError(err)
+		return 0, nil, nil, core.SafeError(err)
 	}
 	u := (&url.URL{Scheme: "https", Host: "management.azure.com", Path: path}).String() + "?api-version=" + url.QueryEscape(apiVersion)
 	var reader io.Reader
 	if body != nil {
 		raw, e := json.Marshal(body)
 		if e != nil {
-			return 0, nil, core.Invalid("invalid extension payload")
+			return 0, nil, nil, core.Invalid("invalid extension payload")
 		}
 		reader = strings.NewReader(string(raw))
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u, reader)
 	if err != nil {
-		return 0, nil, core.SafeError(err)
+		return 0, nil, nil, core.SafeError(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+token.Token)
 	req.Header.Set("Accept", "application/json")
@@ -95,17 +91,17 @@ func (p *ExtensionProvider) requestVersion(ctx context.Context, method string, p
 	// #nosec G704 -- URL construction fixes HTTPS and management.azure.com; callers bind the resource path and redirects are disabled.
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, core.SafeError(err)
+		return 0, nil, nil, core.SafeError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20+1))
 	if err != nil {
-		return 0, nil, core.SafeError(err)
+		return 0, nil, nil, core.SafeError(err)
 	}
 	if len(raw) > 4<<20 {
-		return 0, nil, core.Error("budget_exceeded", "Azure response exceeds provider limit")
+		return 0, nil, resp.Header, core.Error("budget_exceeded", "Azure response exceeds provider limit")
 	}
-	return resp.StatusCode, raw, nil
+	return resp.StatusCode, raw, resp.Header, nil
 }
 
 func (p *ExtensionProvider) Get(ctx context.Context, target core.ClusterTarget) (ExtensionStatus, error) {
@@ -113,7 +109,7 @@ func (p *ExtensionProvider) Get(ctx context.Context, target core.ClusterTarget) 
 	if err != nil {
 		return ExtensionStatus{}, err
 	}
-	status, raw, err := p.request(ctx, http.MethodGet, path, nil)
+	status, raw, headers, err := p.requestVersionMeta(ctx, http.MethodGet, path, nil, extensionAPIVersion)
 	if err != nil {
 		return ExtensionStatus{}, err
 	}
@@ -121,7 +117,7 @@ func (p *ExtensionProvider) Get(ctx context.Context, target core.ClusterTarget) 
 		return ExtensionStatus{}, nil
 	}
 	if status < 200 || status >= 300 {
-		return ExtensionStatus{}, armError(status)
+		return ExtensionStatus{}, parseExtensionError(status, headers, raw)
 	}
 	var v struct {
 		Properties struct {
@@ -148,12 +144,12 @@ func (p *ExtensionProvider) Deploy(ctx context.Context, target core.ClusterTarge
 	// it from the fixed parent resource immediately before the single write; it
 	// is never accepted from tool input; only the validated location is copied.
 	parent := strings.TrimSuffix(path, "/providers/Microsoft.KubernetesConfiguration/extensions/"+extensionName)
-	status, raw, err := p.requestVersion(ctx, http.MethodGet, parent, nil, "2024-10-01")
+	status, raw, headers, err := p.requestVersionMeta(ctx, http.MethodGet, parent, nil, "2024-10-01")
 	if err != nil {
 		return core.MutationResult{}, "", err
 	}
 	if status < 200 || status >= 300 {
-		return core.MutationResult{}, "", armError(status)
+		return core.MutationResult{}, "", parseExtensionError(status, headers, raw)
 	}
 	var cluster struct {
 		Location string `json:"location"`
@@ -165,12 +161,12 @@ func (p *ExtensionProvider) Deploy(ctx context.Context, target core.ClusterTarge
 		return core.MutationResult{}, "", core.Error("capability_unavailable", "Gadget runtime namespace is not configured")
 	}
 	body := map[string]any{"location": cluster.Location, "properties": map[string]any{"extensionType": "microsoft.inspektorgadget", "releaseTrain": "preview", "autoUpgradeMinorVersion": true, "scope": map[string]any{"cluster": map[string]string{"releaseNamespace": target.Gadget.RuntimeNamespace}}}}
-	status, raw, err = p.request(ctx, http.MethodPut, path, body)
+	status, raw, headers, err = p.requestVersionMeta(ctx, http.MethodPut, path, body, extensionAPIVersion)
 	if err != nil {
 		return core.MutationResult{}, "", err
 	}
 	if status < 200 || status >= 300 {
-		return core.MutationResult{}, "", mutationError(http.MethodPut, status)
+		return core.MutationResult{}, "", mutationErrorWithMeta(http.MethodPut, status, headers, raw)
 	}
 	ref := pollReference{Resource: path, Verb: http.MethodPut}
 	return core.MutationResult{Status: "running", Resource: path, Changes: []core.Change{{Field: "installed", After: "true"}}}, marshalReference(ref, raw), nil
@@ -181,12 +177,12 @@ func (p *ExtensionProvider) Delete(ctx context.Context, target core.ClusterTarge
 	if err != nil {
 		return core.MutationResult{}, "", err
 	}
-	status, _, err := p.request(ctx, http.MethodDelete, path, nil)
+	status, raw, headers, err := p.requestVersionMeta(ctx, http.MethodDelete, path, nil, extensionAPIVersion)
 	if err != nil {
 		return core.MutationResult{}, "", err
 	}
 	if status != http.StatusNotFound && (status < 200 || status >= 300) {
-		return core.MutationResult{}, "", mutationError(http.MethodDelete, status)
+		return core.MutationResult{}, "", mutationErrorWithMeta(http.MethodDelete, status, headers, raw)
 	}
 	if status == http.StatusAccepted || status == http.StatusOK {
 		return core.MutationResult{Status: "running", Resource: path, Changes: []core.Change{{Field: "installed", Before: "true", After: "false"}}}, marshalReference(pollReference{Resource: path, Verb: http.MethodDelete}, nil), nil
@@ -213,7 +209,7 @@ func (p *ExtensionProvider) Poll(ctx context.Context, target core.ClusterTarget,
 	if len(reference) > 1024 || json.Unmarshal([]byte(reference), &ref) != nil || ref.Resource != path || (ref.Verb != http.MethodPut && ref.Verb != http.MethodDelete) {
 		return core.MutationResult{}, core.Error("upstream_unavailable", "invalid extension operation reference")
 	}
-	status, raw, err := p.request(ctx, http.MethodGet, path, nil)
+	status, raw, headers, err := p.requestVersionMeta(ctx, http.MethodGet, path, nil, extensionAPIVersion)
 	if err != nil {
 		return core.MutationResult{}, err
 	}
@@ -225,7 +221,7 @@ func (p *ExtensionProvider) Poll(ctx context.Context, target core.ClusterTarget,
 		return core.MutationResult{Status: "running", Resource: path}, nil
 	}
 	if status < 200 || status >= 300 {
-		return core.MutationResult{}, armError(status)
+		return core.MutationResult{}, parseExtensionError(status, headers, raw)
 	}
 	var v struct {
 		Properties struct {
@@ -240,7 +236,8 @@ func (p *ExtensionProvider) Poll(ctx context.Context, target core.ClusterTarget,
 		return core.MutationResult{Status: "succeeded", Resource: path}, nil
 	}
 	if state == "failed" || state == "canceled" {
-		return core.MutationResult{Status: "failed", ErrorCode: "operation_failed"}, nil
+		detailErr := core.ParseProviderError(status, headerMap(headers), raw, core.Error("operation_failed", "Gadget extension operation failed"))
+		return core.MutationResult{Status: "failed", ErrorCode: "operation_failed", ErrorDetails: core.ErrorDetails(detailErr)}, nil
 	}
 	return core.MutationResult{Status: "running", Resource: path}, nil
 }
@@ -264,8 +261,21 @@ func armError(status int) error {
 	return core.Error("upstream_unavailable", "Azure request failed")
 }
 
-func mutationError(method string, status int) error {
-	err := armError(status)
+func headerMap(headers http.Header) map[string]string {
+	h := map[string]string{}
+	for k, v := range headers {
+		if len(v) > 0 {
+			h[k] = v[0]
+		}
+	}
+	return h
+}
+func parseExtensionError(status int, headers http.Header, raw []byte) error {
+	return core.ParseProviderError(status, headerMap(headers), raw, armError(status))
+}
+
+func mutationErrorWithMeta(method string, status int, headers http.Header, body []byte) error {
+	err := core.ParseProviderError(status, headerMap(headers), body, armError(status))
 	if (method == http.MethodPut || method == http.MethodDelete) && status >= 400 && status < 500 && status != http.StatusRequestTimeout {
 		return core.RejectedMutation(err)
 	}

@@ -2,6 +2,7 @@ package azureops
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -47,6 +48,33 @@ func TestARMProviderUsesFixedGETAndBearer(t *testing.T) {
 	}
 	if v.Location != "eastus" || v.KubernetesVersion != "1.30" {
 		t.Fatalf("unexpected %#v", v)
+	}
+}
+
+func TestARMProviderPreservesSafeErrorMetadataWithoutBody(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("x-ms-request-id", "11111111-1111-4111-8111-111111111111")
+		w.Header().Set("x-ms-correlation-request-id", "22222222-2222-4222-8222-222222222222")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":{"code":"QuotaExceeded","message":"secret provider payload"}}`))
+	}))
+	defer s.Close()
+	p := NewARMProvider(map[string]core.ClusterTarget{"prod": {ResourceID: clusterID, SubscriptionID: "s", Name: "c"}}, nil, nil, &testCredential{})
+	p.httpClient = &http.Client{Transport: roundTripper{base: s.Client().Transport, prefix: s.URL}}
+	_, err := p.GetCluster(core.WithBudget(context.Background(), "aks_cluster_get"), TargetInput{Cluster: "prod"})
+	if err == nil {
+		t.Fatal("expected provider error")
+	}
+	var te *core.ToolError
+	if !errors.As(err, &te) {
+		t.Fatalf("expected ToolError, got %T: %v", err, err)
+	}
+	if te.Code != "rate_limited" || te.Details == nil || te.Details.ProviderCode != "QuotaExceeded" || te.Details.HTTPStatus != 429 || te.Details.RequestID == "" || te.Details.CorrelationID == "" {
+		t.Fatalf("missing safe provider details: %+v", te)
+	}
+	if strings.Contains(err.Error(), "secret provider payload") {
+		t.Fatal("provider response body leaked")
 	}
 }
 

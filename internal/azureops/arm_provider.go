@@ -121,7 +121,7 @@ func (p *ARMProvider) ListConfiguredTargets(_ context.Context, i SubscriptionInp
 		if i.Subscription != "" && p.subscriptions[i.Subscription] != t.SubscriptionID {
 			continue
 		}
-		out.Items = append(out.Items, TargetSummary{GadgetEnabled: t.Gadget != nil, AllowNodeObservation: t.Gadget != nil && t.Gadget.AllowNodeObservation, Alias: a, ResourceID: t.ResourceID, SubscriptionID: t.SubscriptionID, Name: t.Name, HasAzure: t.ResourceID != "", HasKubernetes: t.KubernetesMode() != "disabled", Namespaces: slices.Clone(t.Namespaces), DefaultNamespace: t.DefaultNamespace, AllowClusterScoped: t.AllowClusterScoped, Applications: slices.Clone(p.applications[a])})
+		out.Items = append(out.Items, TargetSummary{GadgetEnabled: t.Gadget != nil, AllowNodeObservation: t.Gadget != nil && t.Gadget.AllowNodeObservation, Alias: a, ResourceID: t.ResourceID, SubscriptionID: t.SubscriptionID, Name: t.Name, HasAzure: t.ResourceID != "", HasKubernetes: t.KubernetesMode() != "disabled", ConnectionMode: t.KubernetesMode(), Namespaces: slices.Clone(t.Namespaces), DefaultNamespace: t.DefaultNamespace, AllowClusterScoped: t.AllowClusterScoped, Applications: slices.Clone(p.applications[a])})
 	}
 	sort.Slice(out.Items, func(i, j int) bool { return out.Items[i].Alias < out.Items[j].Alias })
 	return out, nil
@@ -289,7 +289,11 @@ func (p *ARMProvider) ListFleets(_ context.Context, i SubscriptionInput, pg Pagi
 		if i.Subscription != "" && !strings.EqualFold(p.subscriptions[i.Subscription], t.SubscriptionID) {
 			continue
 		}
-		out.Items = append(out.Items, FleetSummary{Alias: alias, ResourceID: t.ResourceID, Name: t.Name})
+		mode := "disabled"
+		if t.KubeContext != "" {
+			mode = "kubeconfig"
+		}
+		out.Items = append(out.Items, FleetSummary{Alias: alias, ResourceID: t.ResourceID, Name: t.Name, ConnectionMode: mode})
 	}
 	sort.Slice(out.Items, func(i, j int) bool { return out.Items[i].Alias < out.Items[j].Alias })
 	return out, nil

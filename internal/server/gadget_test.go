@@ -44,7 +44,7 @@ func TestOptionalGadgetToolContract(t *testing.T) {
 			_ = json.Unmarshal(raw, &root)
 			defs, _ := root["$defs"].(map[string]any)
 			got := []string{}
-			expectedFields := map[string]string{"catalog": "", "is_deployed": "cluster", "get_results": "cluster session_id", "list_gadgets": "cluster", "operation_status": "cluster operation_id", "deploy": "cluster request_id dry_run", "undeploy": "cluster request_id dry_run", "stop": "cluster session_id request_id dry_run", "run": "cluster gadget_name namespace pod container node labels duration_seconds max_records request_id dry_run", "start": "cluster gadget_name namespace pod container node labels duration_seconds max_records request_id dry_run"}
+			expectedFields := map[string]string{"catalog": "", "is_deployed": "cluster", "get_results": "cluster session_id", "list_gadgets": "cluster", "operation_status": "cluster operation_id", "operations_list": "cluster status page_size cursor", "deploy": "cluster request_id dry_run", "undeploy": "cluster request_id dry_run", "stop": "cluster session_id request_id dry_run", "run": "cluster gadget_name namespace pod container node labels duration_seconds max_records request_id dry_run", "start": "cluster gadget_name namespace pod container node labels duration_seconds max_records request_id dry_run"}
 			for _, branch := range root["oneOf"].([]any) {
 				b := resolveTestSchema(branch, defs).(map[string]any)
 				props := b["properties"].(map[string]any)
@@ -63,7 +63,7 @@ func TestOptionalGadgetToolContract(t *testing.T) {
 					t.Fatalf("%s fields %v want %v", action, actual, want)
 				}
 			}
-			want := []string{"catalog", "get_results", "is_deployed", "list_gadgets", "operation_status"}
+			want := []string{"catalog", "get_results", "is_deployed", "list_gadgets", "operation_status", "operations_list"}
 			if level != "readonly" {
 				want = append(want, "run", "start", "stop")
 			}

@@ -45,7 +45,7 @@ func request(ctx context.Context, cred azcore.TokenCredential, method, raw strin
 		return nil, e
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, statusError(resp.StatusCode)
+		return nil, core.ParseProviderError(resp.StatusCode, headerMap(resp.Header), body, statusError(resp.StatusCode))
 	}
 	var out map[string]any
 	if e = json.Unmarshal(body, &out); e != nil {
@@ -89,7 +89,7 @@ func requestBody(ctx context.Context, cred azcore.TokenCredential, host, scope, 
 		return nil, e
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, statusError(resp.StatusCode)
+		return nil, core.ParseProviderError(resp.StatusCode, headerMap(resp.Header), rawBody, statusError(resp.StatusCode))
 	}
 	var out map[string]any
 	if e = json.Unmarshal(rawBody, &out); e != nil {
@@ -189,4 +189,14 @@ func statusError(status int) error {
 		return core.Error("rate_limited", "Azure request was rate limited")
 	}
 	return core.Error("upstream_unavailable", "Azure request failed")
+}
+
+func headerMap(h http.Header) map[string]string {
+	out := make(map[string]string, len(h))
+	for k, v := range h {
+		if len(v) > 0 {
+			out[k] = v[0]
+		}
+	}
+	return out
 }

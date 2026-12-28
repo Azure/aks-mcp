@@ -18,6 +18,7 @@ type ARMMutationResponse struct {
 	StatusCode int
 	ETag, Poll string
 	Body       []byte
+	Headers    http.Header
 }
 type armPollRef struct {
 	URL      string `json:"url"`
@@ -86,7 +87,7 @@ func (p *ARMProvider) armRequest(ctx context.Context, method string, u *url.URL,
 		return ARMMutationResponse{}, nil, core.SafeError(e)
 	}
 	defer func() { _ = response.Body.Close() }()
-	if e = armStatusError(response.StatusCode); e != nil {
+	if e = armStatusErrorWithDetails(response); e != nil {
 		// Only definite HTTP rejection is terminal. Server failures, request timeout,
 		// redirects and transport errors may follow an accepted write.
 		if method != http.MethodGet && response.StatusCode >= 400 && response.StatusCode < 500 && response.StatusCode != 408 {
@@ -116,7 +117,7 @@ func (p *ARMProvider) armRequest(ctx context.Context, method string, u *url.URL,
 			}
 		}
 	}
-	return ARMMutationResponse{StatusCode: response.StatusCode, ETag: etag, Body: raw}, response.Header, nil
+	return ARMMutationResponse{StatusCode: response.StatusCode, ETag: etag, Body: raw, Headers: response.Header}, response.Header, nil
 }
 func armStatusError(status int) error {
 	if status >= 200 && status < 300 {
@@ -139,6 +140,23 @@ func armStatusError(status int) error {
 		return core.Error("rate_limited", "Azure request was rate limited")
 	}
 	return core.Error("upstream_unavailable", "Azure request failed")
+}
+func armStatusErrorWithDetails(response *http.Response) error {
+	if response == nil {
+		return core.Error("upstream_unavailable", "Azure request failed")
+	}
+	if response.StatusCode >= 200 && response.StatusCode < 300 {
+		return nil
+	}
+	body, _ := io.ReadAll(io.LimitReader(response.Body, 64<<10))
+	base := armStatusError(response.StatusCode)
+	headers := map[string]string{}
+	for k, v := range response.Header {
+		if len(v) > 0 {
+			headers[k] = v[0]
+		}
+	}
+	return core.ParseProviderError(response.StatusCode, headers, body, base)
 }
 func (p *ARMProvider) PreflightARM(ctx context.Context, path string) (ARMMutationResponse, error) {
 	u, e := validateMutationPath(path)
@@ -265,7 +283,14 @@ func (p *ARMProvider) PollARM(ctx context.Context, raw string) (core.MutationRes
 	case "succeeded":
 		return core.MutationResult{Status: "succeeded"}, nil
 	case "failed", "canceled", "cancelled":
-		return core.MutationResult{Status: "failed", ErrorCode: "operation_failed"}, nil
+		headers := map[string]string{}
+		for k, values := range out.Headers {
+			if len(values) > 0 {
+				headers[k] = values[0]
+			}
+		}
+		detailErr := core.ParseProviderError(out.StatusCode, headers, out.Body, core.Error("operation_failed", "Azure operation failed"))
+		return core.MutationResult{Status: "failed", ErrorCode: "operation_failed", ErrorDetails: core.ErrorDetails(detailErr)}, nil
 	case "inprogress", "running", "accepted", "creating", "updating", "deleting", "canceling", "cancelling":
 		return core.MutationResult{Status: "running"}, nil
 	default:

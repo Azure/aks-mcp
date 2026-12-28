@@ -89,9 +89,18 @@ type LabelMatch struct {
 type ToolError struct {
 	Code    string
 	Message string
+	Details *ProviderErrorDetails
 }
 
-func (e *ToolError) Error() string     { return e.Code + ": " + e.Message }
+func (e *ToolError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if details := ErrorDetails(e); details != nil {
+		return e.Code + ": " + e.Message + " (" + details.Summary() + ")"
+	}
+	return e.Code + ": " + e.Message
+}
 func Error(code, message string) error { return &ToolError{Code: code, Message: message} }
 func Invalid(format string, args ...any) error {
 	return Error("invalid_argument", fmt.Sprintf(format, args...))

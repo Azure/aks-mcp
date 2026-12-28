@@ -13,7 +13,6 @@ type Runtime struct {
 	groups           map[string]map[string]registeredOperation
 	storeMu          sync.Mutex
 	store            *OperationStore
-	binding          string
 	closed           bool
 	activeOperations sync.WaitGroup
 	closeOnce        sync.Once
@@ -30,6 +29,7 @@ func NewRuntime(c Settings) (*Runtime, error) {
 	if e = json.Unmarshal(b, &copy); e != nil {
 		return nil, e
 	}
+	copy.sourcePath = c.sourcePath
 	if e = copy.Normalize(); e != nil {
 		return nil, e
 	}
@@ -39,6 +39,7 @@ func (r *Runtime) Settings() Settings {
 	b, _ := json.Marshal(r.settings)
 	var c Settings
 	_ = json.Unmarshal(b, &c)
+	c.sourcePath = r.settings.sourcePath
 	_ = c.Normalize()
 	return c
 }

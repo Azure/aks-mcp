@@ -6,8 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -55,21 +53,23 @@ func (r *Runtime) initOperationsLocked() error {
 	if r.store != nil {
 		return nil
 	}
-	binding := r.operationBinding()
 	dir := r.settings.StateDir
 	if dir == "" {
-		base, e := os.UserCacheDir()
+		var e error
+		dir, e = r.defaultStateDirectory()
 		if e != nil {
-			return Error("state_unavailable", "cannot resolve operation state directory")
+			return e
 		}
-		dir = filepath.Join(base, "aks-mcp", "operations", binding[:24])
 	}
 	store, e := NewOperationStore(dir)
 	if e != nil {
 		return e
 	}
+	if e = r.migrateOperationBindings(store); e != nil {
+		_ = store.Close()
+		return e
+	}
 	r.store = store
-	r.binding = binding
 	return nil
 }
 
@@ -122,7 +122,26 @@ func RunMutation(ctx context.Context, rt *Runtime, operation, target string, inp
 		return Result[MutationResult]{}, e
 	}
 	sum := sha256.Sum256(raw)
-	record, owner, e := store.Reserve(operation, target, input.RequestID, hex.EncodeToString(sum[:]), rt.binding)
+	inputHash := hex.EncodeToString(sum[:])
+	prior, exists, e := store.findRequest(input.RequestID)
+	if e != nil {
+		return Result[MutationResult]{}, e
+	}
+	if exists {
+		if prior.Operation != operation || prior.Target != target || prior.InputHash != inputHash || !rt.recordMatches(prior) {
+			return Result[MutationResult]{}, Error("operation_conflict", "request_id is already bound to a different operation or configuration")
+		}
+		return Success(prior.Result), nil
+	}
+	scope, e := rt.mutationScope(operation, target, canonical)
+	if e != nil {
+		return Result[MutationResult]{}, e
+	}
+	binding, e := rt.scopedBinding(operation, target, scope)
+	if e != nil {
+		return Result[MutationResult]{}, e
+	}
+	record, owner, e := store.Reserve(operation, target, input.RequestID, inputHash, binding, scope)
 	if e != nil {
 		return Result[MutationResult]{}, e
 	}
@@ -133,6 +152,7 @@ func RunMutation(ctx context.Context, rt *Runtime, operation, target string, inp
 	if e != nil {
 		record.Result.Status = "failed"
 		record.Result.ErrorCode = mutationErrorCode(e)
+		record.Result.ErrorDetails = ErrorDetails(e)
 		if save := store.Update(record); save != nil {
 			return Result[MutationResult]{}, save
 		}
@@ -175,6 +195,7 @@ func RunMutation(ctx context.Context, rt *Runtime, operation, target string, inp
 			result.Status = "failed"
 		}
 		result.ErrorCode = mutationErrorCode(applyErr)
+		result.ErrorDetails = ErrorDetails(applyErr)
 	} else if result.Status == "" {
 		result.Status = "succeeded"
 	}
@@ -238,7 +259,7 @@ func (r *Runtime) OperationStatus(ctx context.Context, domain, target, operation
 		return Result[MutationResult]{}, e
 	}
 	spec, ok := Operations[record.Operation]
-	if !ok || spec.Toolset != domainToolset(domain) || record.Target != target || record.Binding != r.binding {
+	if !ok || spec.Toolset != domainToolset(domain) || record.Target != target || !r.recordMatches(record) {
 		return Result[MutationResult]{}, Error("scope_denied", "operation is outside the configured target binding")
 	}
 	if record.Result.Status != "running" || record.PollReference == "" || poll == nil {
@@ -263,6 +284,7 @@ func (r *Runtime) OperationStatus(ctx context.Context, domain, target, operation
 	}
 	latest.Result.Status = next.Status
 	latest.Result.ErrorCode = next.ErrorCode
+	latest.Result.ErrorDetails = next.ErrorDetails
 	if e = store.Update(latest); e != nil {
 		return Result[MutationResult]{}, e
 	}

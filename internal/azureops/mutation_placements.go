@@ -2,7 +2,9 @@ package azureops
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/Azure/aks-mcp/internal/core"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -50,6 +52,10 @@ func (m management) registerPlacementMutations(s *mcp.Server) error {
 			for _, key := range []string{"generateName", "uid", "resourceVersion", "generation", "creationTimestamp", "deletionTimestamp", "deletionGracePeriodSeconds", "managedFields", "selfLink"} {
 				unstructured.RemoveNestedField(object.Object, "metadata", key)
 			}
+			changes, e := placementPreview(&object, in.Profile, in.Name)
+			if e != nil {
+				return core.MutationPlan{}, e
+			}
 			client, e := m.p.placementClient(in.Fleet)
 			if e != nil {
 				return core.MutationPlan{}, e
@@ -59,7 +65,7 @@ func (m management) registerPlacementMutations(s *mcp.Server) error {
 			} else if !apierrors.IsNotFound(e) {
 				return core.MutationPlan{}, placementError(e)
 			}
-			return core.MutationPlan{Resource: "ClusterResourcePlacement/" + in.Name, Changes: []core.Change{{Field: "create", After: in.Name}}, ConcurrencyProtection: "atomic named create", Private: placementPlan{client, &object}}, nil
+			return core.MutationPlan{Resource: "ClusterResourcePlacement/" + in.Name, Changes: changes, ConcurrencyProtection: "atomic named create", Private: placementPlan{client, &object}}, nil
 		}, func(ctx context.Context, plan core.MutationPlan) (core.MutationResult, string, error) {
 			state := plan.Private.(placementPlan)
 			if _, e := state.client.Create(ctx, state.object, metav1.CreateOptions{}); e != nil {
@@ -106,4 +112,62 @@ func placementMutationError(e error) error {
 		return core.RejectedMutation(safe)
 	}
 	return safe
+}
+
+// placementPreview exposes selector identity and placement policy, never a manifest.
+func placementPreview(object *unstructured.Unstructured, profile, name string) ([]core.Change, error) {
+	changes := []core.Change{{Field: "create", After: name}, {Field: "profile", After: profile}}
+	add := func(field, value string) error {
+		if len(field) > 128 || len(value) > 4096 || len(changes) >= 32 {
+			return core.Error("budget_exceeded", "placement preview exceeds operation summary limit")
+		}
+		changes = append(changes, core.Change{Field: field, After: value})
+		return nil
+	}
+	selectors, _, err := unstructured.NestedSlice(object.Object, "spec", "resourceSelectors")
+	if err != nil {
+		return nil, core.Invalid("invalid placement resource selectors")
+	}
+	for i, raw := range selectors {
+		selector, ok := raw.(map[string]any)
+		if !ok {
+			return nil, core.Invalid("invalid placement resource selector")
+		}
+		summary := map[string]string{}
+		for _, key := range []string{"group", "version", "kind", "name"} {
+			if value, ok := selector[key].(string); ok {
+				summary[key] = value
+			}
+		}
+		if _, exists := selector["labelSelector"]; exists {
+			summary["filter"] = "profile-defined label selector"
+		}
+		data, e := json.Marshal(summary)
+		if e != nil {
+			return nil, e
+		}
+		if e = add(fmt.Sprintf("resource_selector_%d", i), string(data)); e != nil {
+			return nil, e
+		}
+	}
+	if value, ok, _ := unstructured.NestedString(object.Object, "spec", "policy", "placementType"); ok {
+		if err = add("placement_type", value); err != nil {
+			return nil, err
+		}
+	}
+	if value, ok, _ := unstructured.NestedInt64(object.Object, "spec", "policy", "numberOfClusters"); ok {
+		if err = add("number_of_clusters", fmt.Sprint(value)); err != nil {
+			return nil, err
+		}
+	}
+	if names, ok, _ := unstructured.NestedStringSlice(object.Object, "spec", "policy", "clusterNames"); ok {
+		data, e := json.Marshal(names)
+		if e != nil {
+			return nil, e
+		}
+		if err = add("cluster_names", string(data)); err != nil {
+			return nil, err
+		}
+	}
+	return changes, nil
 }

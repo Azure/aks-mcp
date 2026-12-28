@@ -129,18 +129,28 @@ func (p *ARMProvider) read(ctx context.Context, raw string) ([]byte, error) {
 		return nil, core.SafeError(e)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	providerFailure := func(base error) error {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		headers := map[string]string{}
+		for k, v := range resp.Header {
+			if len(v) > 0 {
+				headers[k] = v[0]
+			}
+		}
+		return core.ParseProviderError(resp.StatusCode, headers, b, base)
+	}
 	switch resp.StatusCode {
 	case 401:
-		return nil, core.Error("upstream_unauthorized", "Azure authentication failed")
+		return nil, providerFailure(core.Error("upstream_unauthorized", "Azure authentication failed"))
 	case 403:
-		return nil, core.Error("upstream_forbidden", "Azure authorization failed")
+		return nil, providerFailure(core.Error("upstream_forbidden", "Azure authorization failed"))
 	case 404:
-		return nil, core.Error("not_found", "Azure resource was not found")
+		return nil, providerFailure(core.Error("not_found", "Azure resource was not found"))
 	case 429:
-		return nil, core.Error("rate_limited", "Azure request was rate limited")
+		return nil, providerFailure(core.Error("rate_limited", "Azure request was rate limited"))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, core.Error("upstream_unavailable", "Azure request failed")
+		return nil, providerFailure(core.Error("upstream_unavailable", "Azure request failed"))
 	}
 	b, e := io.ReadAll(resp.Body)
 	if e != nil {

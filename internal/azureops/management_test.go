@@ -23,7 +23,7 @@ const clusterID = "/subscriptions/s/resourceGroups/g/providers/Microsoft.Contain
 func managementSettings(t *testing.T) core.Settings {
 	t.Helper()
 	return core.Settings{AccessLevel: "admin", StateDir: t.TempDir(), Toolsets: []string{"aks", "fleet"}, Clusters: map[string]core.ClusterTarget{"c": {ResourceID: clusterID}}, Fleets: map[string]core.FleetTarget{"f": {ResourceID: fleetID, KubeContext: "hub", AllowClusterScoped: true}}, Profiles: map[string]core.Profile{
-		"cluster":   {Kind: "aks/cluster", Targets: []string{"c"}, Spec: []byte(`{"location":"eastus","identity":{"type":"SystemAssigned"},"properties":{"dnsPrefix":"c","kubernetesVersion":"1.30"}}`)},
+		"cluster":   {Kind: "aks/cluster", Targets: []string{"c"}, Spec: []byte(`{"location":"eastus","identity":{"type":"SystemAssigned"},"properties":{"dnsPrefix":"c","kubernetesVersion":"1.30","agentPoolProfiles":[{"name":"system","count":1,"vmSize":"Standard_D4s_v5","mode":"System","osType":"Linux"}]}}`)},
 		"pool":      {Kind: "aks/nodepool", Targets: []string{"c"}, Spec: []byte(`{"properties":{"count":2,"vmSize":"Standard_D4s_v5","mode":"User","osType":"Linux"}}`)},
 		"fleet":     {Kind: "fleet/fleet", Targets: []string{"f"}, Spec: []byte(`{"location":"eastus","properties":{}}`)},
 		"strategy":  {Kind: "fleet/update_strategy", Targets: []string{"f"}, Spec: []byte(`{"properties":{"strategy":{"stages":[{"name":"canary","groups":[{"name":"a"}]}]}}}`)},
@@ -72,6 +72,77 @@ func requireStatus(t *testing.T, r *mcp.CallToolResult, result core.MutationResu
 	if r.IsError || result.Status != status {
 		b, _ := json.Marshal(r)
 		t.Fatalf("want %s got %s", status, b)
+	}
+}
+
+func TestCreationPreviewUsesReviewedFieldsAndEnforcesBudget(t *testing.T) {
+	body := map[string]any{"location": "australiaeast", "properties": map[string]any{
+		"kubernetesVersion": "1.30",
+		"agentPoolProfiles": []any{map[string]any{"name": "system", "vmSize": "Standard_D4s_v5", "count": 3}, map[string]any{"name": "user", "vmSize": "Standard_D2s_v5", "count": 2}},
+		"identity":          map[string]any{"principalId": "secret"},
+	}}
+	changes, err := appendPreviewChanges([]core.Change{{Field: "create", After: "resource"}}, body, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, _ := json.Marshal(changes)
+	got := string(encoded)
+	for _, want := range []string{"australiaeast", "1.30", "user", "Standard_D2s_v5", "2"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("preview omitted %q: %s", want, got)
+		}
+	}
+	for _, forbidden := range []string{"system", "principalId", "secret", "Standard_D4s_v5"} {
+		if strings.Contains(got, forbidden) {
+			t.Fatalf("preview leaked %q: %s", forbidden, got)
+		}
+	}
+	if _, err := appendPreviewChanges(make([]core.Change, 32), body, "user"); err == nil || !strings.Contains(err.Error(), "budget_exceeded") {
+		t.Fatalf("expected preview budget rejection, got %v", err)
+	}
+	if _, err := appendPreviewChanges(nil, map[string]any{"location": strings.Repeat("x", 4097)}, ""); err == nil || !strings.Contains(err.Error(), "budget_exceeded") {
+		t.Fatalf("expected oversized preview rejection, got %v", err)
+	}
+}
+
+func TestDiscoveryReportsEffectiveAccessConnectionAndProfiles(t *testing.T) {
+	settings := managementSettings(t)
+	settings.AccessLevel = "admin"
+	settings.Clusters["c"] = core.ClusterTarget{ResourceID: clusterID, SubscriptionID: "s", Name: "c", AccessLevel: "readwrite", KubernetesConnection: "kubeconfig", KubeContext: "dev", Namespaces: []string{"default"}, DefaultNamespace: "default"}
+	p := NewARMProvider(settings.Clusters, settings.Fleets, nil, testCredential{})
+	rt, err := core.NewRuntime(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rt.Close() })
+	s := mcp.NewServer(&mcp.Implementation{Name: "test"}, nil)
+	if err := RegisterWithProvider(s, rt, p); err != nil {
+		t.Fatal(err)
+	}
+	a, b := mcp.NewInMemoryTransports()
+	ss, err := s.Connect(context.Background(), a, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ss.Close() })
+	client := mcp.NewClient(&mcp.Implementation{Name: "client"}, nil)
+	cs, err := client.Connect(context.Background(), b, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	r, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "aks_targets", Arguments: map[string]any{"kind": "cluster"}})
+	if err != nil || r.IsError {
+		t.Fatalf("discovery failed: %v %#v", err, r)
+	}
+	wire, _ := json.Marshal(r.StructuredContent)
+	var result core.Result[Page[TargetSummary]]
+	if err := json.Unmarshal(wire, &result); err != nil || len(result.Data.Items) != 1 {
+		t.Fatalf("invalid discovery result %s: %v", wire, err)
+	}
+	target := result.Data.Items[0]
+	if target.EffectiveAccessLevel != "readwrite" || target.ConnectionMode != "kubeconfig" || len(target.Profiles) == 0 {
+		t.Fatalf("discovery omitted effective metadata: %+v", target)
 	}
 }
 
@@ -193,6 +264,33 @@ func TestEveryARMManagementActionUsesFixedPathAndVerb(t *testing.T) {
 			}
 			r, data := managementCall(t, cs, tc.tool, args)
 			requireStatus(t, r, data, "preview")
+			if tc.create {
+				fields := map[string]string{}
+				for _, change := range data.Changes {
+					fields[change.Field] = change.After
+				}
+				if profile, ok := tc.args["profile"].(string); ok && fields["profile"] != profile {
+					t.Fatal("profile missing from preview", data)
+				}
+				switch tc.action {
+				case "cluster_create":
+					if fields["location"] == "" || fields["node_pool"] == "" || fields["node_pool_vm_size"] == "" || fields["node_pool_count"] == "" {
+						t.Fatal("cluster summary incomplete", data)
+					}
+				case "nodepool_create":
+					if fields["node_pool"] != "pool" || fields["node_pool_vm_size"] == "" || fields["node_pool_count"] == "" {
+						t.Fatal("pool summary incomplete", data)
+					}
+				case "member_add":
+					if fields["member_cluster"] != "c" || fields["member_group"] != "canary" {
+						t.Fatal("member summary incomplete", data)
+					}
+				case "update_run_create":
+					if fields["kubernetes_version"] != "1.30" || fields["managed_cluster_update_type"] != "Full" {
+						t.Fatal("update summary incomplete", data)
+					}
+				}
+			}
 			if writes.Load() != 0 || reads.Load() != 1 {
 				t.Fatal("dryrun missing preflight or wrote", reads.Load(), writes.Load())
 			}
@@ -371,6 +469,15 @@ func testPlacementCreateDelete(t *testing.T, omit bool) {
 		before := writes.Load()
 		r, data := managementCall(t, cs, "aks_fleet_admin", args)
 		requireStatus(t, r, data, "preview")
+		if action == "placement_create" {
+			fields := map[string]string{}
+			for _, change := range data.Changes {
+				fields[change.Field] = change.After
+			}
+			if fields["profile"] != "placement" || !strings.Contains(fields["resource_selector_0"], "Namespace") || !strings.Contains(fields["resource_selector_0"], "allowed") {
+				t.Fatal("placement summary incomplete", data)
+			}
+		}
 		if writes.Load() != before {
 			t.Fatal("placement preview wrote")
 		}
@@ -416,7 +523,12 @@ func TestARMDefiniteRejectionIsTerminalAndNotReplayed(t *testing.T) {
 func TestPollReferenceScopeAndTerminalSemantics(t *testing.T) {
 	var calls atomic.Int32
 	response := `{"status":"Failed","error":{"code":"sensitive-code","message":"secret"}}`
-	p := armTestProvider(t, func(w http.ResponseWriter, r *http.Request) { calls.Add(1); _, _ = fmt.Fprint(w, response) })
+	p := armTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("x-ms-request-id", "33333333-3333-4333-8333-333333333333")
+		w.Header().Set("x-ms-correlation-request-id", "44444444-4444-4444-8444-444444444444")
+		_, _ = fmt.Fprint(w, response)
+	})
 	goodURL := "https://management.azure.com/subscriptions/s/providers/Microsoft.ContainerService/locations/eastus/operationStatuses/abc?api-version=2024-10-01"
 	for _, bad := range []string{strings.Replace(goodURL, "https:", "http:", 1), strings.Replace(goodURL, "management.azure.com", "evil.invalid", 1), strings.Replace(goodURL, "/subscriptions/s/", "/subscriptions/other/", 1), strings.Replace(goodURL, "Microsoft.ContainerService", "Microsoft.Compute", 1), goodURL + "&sig=secret", goodURL + "&h=one&h=two", goodURL + "&t=%0D%0A", goodURL + "&c=" + strings.Repeat("x", 4097), strings.Replace(goodURL, "/locations/", "/../locations/", 1)} {
 		raw, _ := json.Marshal(armPollRef{URL: bad, Kind: "async", Resource: clusterID})
@@ -429,7 +541,7 @@ func TestPollReferenceScopeAndTerminalSemantics(t *testing.T) {
 	}
 	raw, _ := json.Marshal(armPollRef{URL: goodURL, Kind: "location", Resource: clusterID})
 	result, e := p.PollARM(core.WithBudget(context.Background(), "aks_operation_status"), string(raw))
-	if e != nil || result.Status != "failed" || result.ErrorCode != "operation_failed" {
+	if e != nil || result.Status != "failed" || result.ErrorCode != "operation_failed" || result.ErrorDetails == nil || result.ErrorDetails.ProviderCode != "sensitive-code" || result.ErrorDetails.HTTPStatus != 200 || result.ErrorDetails.RequestID == "" {
 		t.Fatal(result, e)
 	}
 	response = `{"properties":{}}`

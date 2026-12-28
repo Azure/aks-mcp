@@ -9,6 +9,7 @@ import (
 
 // Profile is trusted startup configuration, never a tool-supplied manifest.
 type Profile struct {
+	Description string          `json:"description,omitempty"`
 	Kind        string          `json:"kind"`
 	Targets     []string        `json:"targets"`
 	Spec        json.RawMessage `json:"spec"`
@@ -17,6 +18,7 @@ type Profile struct {
 }
 
 type ProfileSummary struct {
+	Description string `json:"description,omitempty"`
 	Alias       string `json:"alias"`
 	Kind        string `json:"kind"`
 	MinReplicas *int   `json:"min_replicas,omitempty"`
@@ -38,6 +40,9 @@ func accessRank(level string) int {
 func (c Settings) validateProfiles() error {
 	allowed := []string{"image", "aks/cluster", "aks/nodepool", "fleet/fleet", "fleet/update_strategy", "fleet/update_run", "fleet/placement", "kubernetes/Deployment", "kubernetes/StatefulSet", "kubernetes/DaemonSet", "kubernetes/Job", "kubernetes/CronJob", "kubernetes/Service", "kubernetes/Ingress", "kubernetes/PersistentVolumeClaim", "kubernetes/Namespace"}
 	for alias, p := range c.Profiles {
+		if len(p.Description) > 512 || strings.ContainsAny(p.Description, "\r\n\x00") {
+			return fmt.Errorf("profile %q description must be a single line of at most 512 bytes", alias)
+		}
 		if !aliasPattern.MatchString(alias) || !slices.Contains(allowed, p.Kind) || len(p.Targets) == 0 || len(p.Spec) > 128<<10 {
 			return fmt.Errorf("invalid profile %q", alias)
 		}
@@ -125,7 +130,7 @@ func (r *Runtime) ProfileSummaries(target string, fleet bool) []ProfileSummary {
 	out := []ProfileSummary{}
 	for alias, p := range r.settings.Profiles {
 		if slices.Contains(p.Targets, target) && strings.HasPrefix(p.Kind, "fleet/") == fleet {
-			out = append(out, ProfileSummary{Alias: alias, Kind: p.Kind, MinReplicas: p.MinReplicas, MaxReplicas: p.MaxReplicas})
+			out = append(out, ProfileSummary{Alias: alias, Kind: p.Kind, Description: p.Description, MinReplicas: p.MinReplicas, MaxReplicas: p.MaxReplicas})
 		}
 	}
 	slices.SortFunc(out, func(a, b ProfileSummary) int { return strings.Compare(a.Alias, b.Alias) })
@@ -139,6 +144,19 @@ func (r *Runtime) ProfileSummaries(target string, fleet bool) []ProfileSummary {
 		}
 	}
 	return out
+}
+
+// EffectiveAccessLevel reports configured permission, not Azure or Kubernetes RBAC.
+func (r *Runtime) EffectiveAccessLevel(target string, fleet bool) string {
+	level := r.settings.AccessLevel
+	ceiling := r.settings.Clusters[target].AccessLevel
+	if fleet {
+		ceiling = r.settings.Fleets[target].AccessLevel
+	}
+	if ceiling != "" && accessRank(ceiling) < accessRank(level) {
+		return ceiling
+	}
+	return level
 }
 
 // RequireTargetAccess adds a stricter permission for a capability inside an action.

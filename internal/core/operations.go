@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -42,45 +43,48 @@ type Change struct {
 }
 
 type MutationResult struct {
-	SessionID             string   `json:"session_id,omitempty"`
-	OperationID           string   `json:"operation_id"`
-	Status                string   `json:"status"`
-	Resource              string   `json:"resource,omitempty"`
-	Changes               []Change `json:"changes,omitempty"`
-	ConcurrencyProtection string   `json:"concurrency_protection,omitempty"`
-	ErrorCode             string   `json:"error_code,omitempty"`
+	ErrorDetails          *ProviderErrorDetails `json:"error_details,omitempty"`
+	SessionID             string                `json:"session_id,omitempty"`
+	OperationID           string                `json:"operation_id"`
+	Status                string                `json:"status"`
+	Resource              string                `json:"resource,omitempty"`
+	Changes               []Change              `json:"changes,omitempty"`
+	ConcurrencyProtection string                `json:"concurrency_protection,omitempty"`
+	ErrorCode             string                `json:"error_code,omitempty"`
 }
 
 // OperationRecord is the safe, provider-independent state of one mutation.
 // PollReference is deliberately not part of MutationResult and is only for
 // internal polling implementations.
 type OperationRecord struct {
-	ID            string         `json:"operation_id"`
-	Operation     string         `json:"operation"`
-	Target        string         `json:"target"`
-	Domain        string         `json:"domain,omitempty"`
-	RequestID     string         `json:"request_id"`
-	InputHash     string         `json:"input_hash"`
-	Binding       string         `json:"binding"`
-	PollReference string         `json:"-"`
-	Result        MutationResult `json:"result"`
-	UpdatedAt     time.Time      `json:"updated_at"`
+	Scope         *OperationScope `json:"scope,omitempty"`
+	ID            string          `json:"operation_id"`
+	Operation     string          `json:"operation"`
+	Target        string          `json:"target"`
+	Domain        string          `json:"domain,omitempty"`
+	RequestID     string          `json:"request_id"`
+	InputHash     string          `json:"input_hash"`
+	Binding       string          `json:"binding"`
+	PollReference string          `json:"-"`
+	Result        MutationResult  `json:"result"`
+	UpdatedAt     time.Time       `json:"updated_at"`
 }
 
 type operationFile struct {
 	Records []diskOperation `json:"records"`
 }
 type diskOperation struct {
-	ID            string         `json:"operation_id"`
-	Operation     string         `json:"operation"`
-	Target        string         `json:"target"`
-	Domain        string         `json:"domain,omitempty"`
-	RequestID     string         `json:"request_id"`
-	InputHash     string         `json:"input_hash"`
-	Binding       string         `json:"binding"`
-	PollReference string         `json:"poll_reference,omitempty"`
-	Result        MutationResult `json:"result"`
-	UpdatedAt     time.Time      `json:"updated_at"`
+	Scope         *OperationScope `json:"scope,omitempty"`
+	ID            string          `json:"operation_id"`
+	Operation     string          `json:"operation"`
+	Target        string          `json:"target"`
+	Domain        string          `json:"domain,omitempty"`
+	RequestID     string          `json:"request_id"`
+	InputHash     string          `json:"input_hash"`
+	Binding       string          `json:"binding"`
+	PollReference string          `json:"poll_reference,omitempty"`
+	Result        MutationResult  `json:"result"`
+	UpdatedAt     time.Time       `json:"updated_at"`
 }
 
 // OperationStore is a small durable ledger. It contains no provider client
@@ -104,7 +108,7 @@ func NewOperationStore(dir string) (*OperationStore, error) {
 	owner, err := acquireOperationOwner(filepath.Join(dir, operationOwnerFile))
 	if err != nil {
 		if errors.Is(err, os.ErrExist) || errors.Is(err, os.ErrProcessDone) {
-			return nil, Error("operation_store_busy", "operation store is already open")
+			return nil, Error("operation_store_busy", "another MCP process owns this operation ledger; close the other management client and retry; keep the existing state_dir for replay protection")
 		}
 		return nil, err
 	}
@@ -167,7 +171,7 @@ func (s *OperationStore) Close() error {
 
 // Reserve claims a mutation or replays an equivalent prior claim. owned is
 // true only for the caller that created the operation.
-func (s *OperationStore) Reserve(operation, target, requestID, inputHash, binding string) (OperationRecord, bool, error) {
+func (s *OperationStore) Reserve(operation, target, requestID, inputHash, binding string, scopes ...*OperationScope) (OperationRecord, bool, error) {
 	if s == nil {
 		return OperationRecord{}, false, Invalid("operation store is nil")
 	}
@@ -180,6 +184,13 @@ func (s *OperationStore) Reserve(operation, target, requestID, inputHash, bindin
 		return OperationRecord{}, false, Invalid("operation, target, input_hash, and binding are required")
 	}
 	var out OperationRecord
+	var scope *OperationScope
+	if len(scopes) > 0 {
+		scope = scopes[0]
+	}
+	if !validOperationScope(scope) {
+		return out, false, Invalid("invalid operation configuration scope")
+	}
 	owned := false
 	err := s.transaction(func(records map[string]OperationRecord) error {
 		s.prune(records)
@@ -197,7 +208,7 @@ func (s *OperationStore) Reserve(operation, target, requestID, inputHash, bindin
 			return Error("operation_limit", "operation ledger is full")
 		}
 		id := uuid.NewString()
-		out = OperationRecord{ID: id, Operation: operation, Target: target, RequestID: requestID, InputHash: inputHash, Binding: binding, Result: MutationResult{OperationID: id, Status: "preparing", Changes: []Change{}}, UpdatedAt: time.Now().UTC()}
+		out = OperationRecord{Scope: scope, ID: id, Operation: operation, Target: target, RequestID: requestID, InputHash: inputHash, Binding: binding, Result: MutationResult{OperationID: id, Status: "preparing", Changes: []Change{}}, UpdatedAt: time.Now().UTC()}
 		records[id] = out
 		owned = true
 		return s.writeRecords(records)
@@ -236,7 +247,7 @@ func (s *OperationStore) Update(record OperationRecord) error {
 		if !ok {
 			return Error("not_found", "operation not found")
 		}
-		if old.RequestID != record.RequestID || old.Operation != record.Operation || old.Target != record.Target || old.InputHash != record.InputHash || old.Binding != record.Binding {
+		if old.RequestID != record.RequestID || old.Operation != record.Operation || old.Target != record.Target || old.InputHash != record.InputHash || old.Binding != record.Binding || !reflect.DeepEqual(old.Scope, record.Scope) {
 			return Error("operation_conflict", "operation identity cannot change")
 		}
 		if record.Result.OperationID != "" && record.Result.OperationID != record.ID {
@@ -319,7 +330,7 @@ func (s *OperationStore) readRecords() (map[string]OperationRecord, error) {
 	out := make(map[string]OperationRecord, len(f.Records))
 	seenRequests := make(map[string]bool, len(f.Records))
 	for _, d := range f.Records {
-		if d.ID == "" || uuidCanonical(d.ID) == "" || d.Operation == "" || d.Target == "" || ValidateRequestID(d.RequestID) != nil || d.InputHash == "" || d.Binding == "" || !operationStatus[d.Result.Status] || d.UpdatedAt.IsZero() || d.Result.OperationID != d.ID || !validateResultOK(d.Result) || len(d.PollReference) > 8192 {
+		if d.ID == "" || uuidCanonical(d.ID) == "" || d.Operation == "" || d.Target == "" || ValidateRequestID(d.RequestID) != nil || d.InputHash == "" || d.Binding == "" || !validOperationScope(d.Scope) || !operationStatus[d.Result.Status] || d.UpdatedAt.IsZero() || d.Result.OperationID != d.ID || !validateResultOK(d.Result) || len(d.PollReference) > 8192 {
 			return nil, Error("operation_store_corrupt", "operation ledger contains an invalid record")
 		}
 		if _, ok := out[d.ID]; ok {
@@ -337,6 +348,9 @@ func (s *OperationStore) readRecords() (map[string]OperationRecord, error) {
 func (s *OperationStore) writeRecords(records map[string]OperationRecord) error {
 	f := operationFile{Records: make([]diskOperation, 0, len(records))}
 	for _, r := range records {
+		if !validOperationScope(r.Scope) {
+			return Invalid("invalid operation configuration scope")
+		}
 		if len(r.PollReference) > 8192 {
 			return Invalid("poll reference is too long")
 		}
@@ -387,6 +401,9 @@ func uuidCanonical(s string) string {
 	return u.String()
 }
 func validateResult(r MutationResult) error {
+	if !ValidProviderErrorDetails(r.ErrorDetails) {
+		return Invalid("invalid operation error details")
+	}
 	if (r.SessionID != "" && uuidCanonical(r.SessionID) == "") || !operationStatus[r.Status] || r.OperationID == "" || len(r.Resource) > 4096 || len(r.ConcurrencyProtection) > 128 || len(r.Changes) > 32 || (r.ErrorCode != "" && !safeCode.MatchString(r.ErrorCode)) {
 		return Invalid("invalid operation result")
 	}

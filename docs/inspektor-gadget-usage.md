@@ -3,9 +3,14 @@
 Enable the optional `gadget` toolset and explicitly configure `gadget` on each
 permitted cluster; see [examples/gadget.json](../examples/gadget.json). This adds
 one public tool, `inspektor_gadget_observability`. Other tool counts are unchanged.
-Use `aks_targets` to discover aliases and `gadget_enabled` before selecting a
-cluster. `catalog` returns the eleven supported capture types without expanding
+Use `aks_targets` to discover aliases and select a target whose `gadget_enabled`
+field is true. `catalog` returns the eleven supported capture types without expanding
 the tools/list schema into eleven tools.
+Use `inspektor_gadget_observability` with `action=operations_list` to find durable
+Gadget operations after a restart, filtered by cluster and status. The result is a
+summary; call `operation_status` with the returned operation ID for details. History
+queries use the same exclusive ledger as mutation status, so a second management
+client must close the first and keep the configured `state_dir`.
 
 The process identity needs Azure permissions for extension management and
 Kubernetes permission to list Gadget pods and create their `pods/portforward`
@@ -115,7 +120,9 @@ evict older completed results sooner. Session IDs are local to this process and
 become unavailable after restart. The durable mutation ledger prevents a restart
 or replay from silently repeating a capture. Shutdown cancels and joins all workers.
 A successful start mutation means the local capture was accepted; connection or
-runtime errors subsequently appear in its capture state.
+runtime errors subsequently appear in its capture state. `running` means accepted
+and still progressing, `succeeded` means the provider API completed, and neither
+means the observed workload is healthy.
 
 Images come from fixed reviewed names under `mcr.microsoft.com/oss/v2/inspektor-gadget/gadget`, with an
 operator-configured version tag (`v0.56.2` by default). No `latest` fallback exists.

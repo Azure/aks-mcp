@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -71,6 +72,8 @@ type ApplicationTarget struct {
 	Roles      []string `json:"roles"`
 }
 type Settings struct {
+	// sourcePath is an operator-owned identity, never a tool argument or JSON field.
+	sourcePath     string
 	AccessLevel    string                       `json:"access_level,omitempty"`
 	StateDir       string                       `json:"state_dir,omitempty"`
 	Profiles       map[string]Profile           `json:"profiles,omitempty"`
@@ -88,6 +91,14 @@ var aliasPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
 func LoadSettings(path string) (Settings, error) {
 	var c Settings
 	if path != "" {
+		resolved, e := filepath.Abs(path)
+		if e != nil {
+			return c, e
+		}
+		if canonical, err := filepath.EvalSymlinks(resolved); err == nil {
+			resolved = canonical
+		}
+		c.sourcePath = resolved
 		f, e := os.Open(path) // #nosec G304 -- the configuration path is an explicit server startup setting.
 		if e != nil {
 			return c, e

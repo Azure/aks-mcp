@@ -2,6 +2,7 @@ package diagnosticops
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -11,6 +12,37 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 )
+
+func TestProviderErrorsRetainSafeMetadataForReadAndQuery(t *testing.T) {
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		headers := make(http.Header)
+		headers.Set("x-ms-request-id", "55555555-5555-4555-8555-555555555555")
+		headers.Set("x-ms-correlation-request-id", "66666666-6666-4666-8666-666666666666")
+		return &http.Response{StatusCode: http.StatusForbidden, Header: headers, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"AuthorizationFailed","message":"do-not-leak"}}`))}, nil
+	})
+	ctx := core.WithBudget(context.Background(), "test")
+	for _, call := range []func() error{
+		func() error {
+			_, err := request(ctx, testCredential{}, http.MethodGet, "https://management.azure.com/subscriptions/s/resourceGroups/g/providers/Microsoft.Insights/components/app?api-version=2020-02-02")
+			return err
+		},
+		func() error {
+			_, err := requestBody(ctx, testCredential{}, "api.loganalytics.io", "https://api.loganalytics.io", "/v1/query", map[string]any{"q": "x"})
+			return err
+		},
+	} {
+		err := call()
+		if err == nil || strings.Contains(err.Error(), "do-not-leak") {
+			t.Fatalf("unsafe provider error: %v", err)
+		}
+		var te *core.ToolError
+		if !errors.As(err, &te) || te.Details == nil || te.Details.ProviderCode != "AuthorizationFailed" || te.Details.HTTPStatus != 403 || te.Details.RequestID == "" {
+			t.Fatalf("missing provider details: %v", err)
+		}
+	}
+}
 
 type unexpectedCredential struct{ t *testing.T }
 

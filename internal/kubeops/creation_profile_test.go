@@ -2,6 +2,7 @@ package kubeops
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/Azure/aks-mcp/internal/core"
@@ -37,5 +38,27 @@ func TestCreationProfileDerivesIdentityAndPreservesIntegers(t *testing.T) {
 		if _, _, _, err := s.creationObject(resourceCreateInput{Cluster: "c", Name: "workload"}, core.Profile{Kind: "kubernetes/Deployment", Spec: json.RawMessage(spec)}); err == nil {
 			t.Fatalf("accepted invalid profile %s", spec)
 		}
+	}
+}
+
+func TestCreationChangesExposeApprovedWorkloadSummary(t *testing.T) {
+	obj := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"replicas": int64(3), "template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"name": "web", "image": "app:v2"}}}}}}}
+	changes, err := creationChanges(obj, "Deployment", "approved")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changes) != 5 || changes[1].Field != "profile" || changes[1].After != "approved" || changes[2].Field != "replicas" || changes[2].After != "3" || changes[3].After != "web" || changes[4].After != "app:v2" {
+		t.Fatalf("unexpected safe creation summary: %+v", changes)
+	}
+}
+
+func TestCreationChangesRejectOversizedSummary(t *testing.T) {
+	containers := make([]any, 0, 20)
+	for i := 0; i < 20; i++ {
+		containers = append(containers, map[string]any{"name": fmt.Sprintf("c%d", i), "image": "app:v1"})
+	}
+	obj := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": containers}}}}}
+	if _, err := creationChanges(obj, "Deployment", "approved"); err == nil {
+		t.Fatal("oversized preview was silently truncated")
 	}
 }

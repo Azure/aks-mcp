@@ -16,10 +16,10 @@ import (
 // armAction is private, code-owned operation metadata. Nothing in it is decoded
 // directly from tool arguments. A single action dispatches a single write.
 type armAction struct {
-	target, path, method, suffix, profile, profileKind string
-	create, aks, nodePool                              bool
-	body                                               map[string]any
-	change                                             func(map[string]any) ([]core.Change, error)
+	target, path, method, suffix, profile, profileKind, poolName, memberCluster string
+	create, aks, nodePool                                                       bool
+	body                                                                        map[string]any
+	change                                                                      func(map[string]any) ([]core.Change, error)
 }
 type armPrepared struct {
 	path, method, condition string
@@ -174,6 +174,7 @@ func RegisterMutations(s *mcp.Server, rt *core.Runtime, p *ARMProvider) error {
 				a.create = true
 				a.profile = in.Profile
 				a.profileKind = "aks/nodepool"
+				a.poolName = in.NodePool
 				return a, e
 			})
 		},
@@ -253,6 +254,7 @@ func RegisterMutations(s *mcp.Server, rt *core.Runtime, p *ARMProvider) error {
 					return a, core.Invalid("invalid group")
 				}
 				a.create = true
+				a.memberCluster = in.Cluster
 				a.body = map[string]any{"properties": map[string]any{"clusterResourceId": t.ResourceID}}
 				if in.Group != "" {
 					properties(a.body)["group"] = in.Group
@@ -364,6 +366,18 @@ func (m management) run(ctx context.Context, id string, envelope core.MutationIn
 			}
 		} else if a.create {
 			changes = append(changes, core.Change{Field: "create", After: a.path})
+			if a.profile != "" {
+				changes = append(changes, core.Change{Field: "profile", After: a.profile})
+			}
+			var previewErr error
+			if a.aks {
+				changes, previewErr = appendPreviewChanges(changes, body, a.poolName)
+			} else {
+				changes, previewErr = appendFleetPreviewChanges(changes, body, a.memberCluster)
+			}
+			if previewErr != nil {
+				return core.MutationPlan{}, previewErr
+			}
 		} else if a.method == http.MethodDelete {
 			changes = append(changes, core.Change{Field: "delete", Before: a.path})
 		} else if a.suffix != "" {
@@ -418,6 +432,144 @@ func (m management) run(ctx context.Context, id string, envelope core.MutationIn
 		}
 		return core.MutationResult{Status: status, Resource: plan.Resource, Changes: plan.Changes, ConcurrencyProtection: plan.ConcurrencyProtection}, response.Poll, nil
 	})
+}
+
+// appendPreviewChanges exposes only reviewed, non-secret creation fields. It
+// intentionally omits identity, tags, networking and arbitrary profile data.
+func appendPreviewChanges(changes []core.Change, body map[string]any, poolName string) ([]core.Change, error) {
+	if body == nil {
+		return changes, nil
+	}
+	add := func(field, value string) error {
+		if value == "" {
+			return nil
+		}
+		if len(value) > 4096 {
+			return core.Error("budget_exceeded", "creation preview exceeds provider limit")
+		}
+		if len(changes) >= 32 {
+			return core.Error("budget_exceeded", "creation preview exceeds operation summary limit")
+		}
+		changes = append(changes, core.Change{Field: field, After: value})
+		return nil
+	}
+	if v, ok := body["location"].(string); ok {
+		if err := add("location", v); err != nil {
+			return nil, err
+		}
+	}
+	props := properties(body)
+	if v, ok := props["kubernetesVersion"].(string); ok && v != "" {
+		if err := add("kubernetes_version", v); err != nil {
+			return nil, err
+		}
+	}
+	// Node-pool profiles are projected as the pool's properties object, not
+	// as a cluster agentPoolProfiles array.
+	if poolName != "" {
+		if err := add("node_pool", poolName); err != nil {
+			return nil, err
+		}
+		if vm, ok := props["vmSize"].(string); ok {
+			if err := add("node_pool_vm_size", vm); err != nil {
+				return nil, err
+			}
+		}
+		if count, ok := props["count"]; ok {
+			if err := add("node_pool_count", fmt.Sprint(count)); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if pools, ok := props["agentPoolProfiles"].([]any); ok {
+		for _, raw := range pools {
+			p, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			name, _ := p["name"].(string)
+			vm, _ := p["vmSize"].(string)
+			if poolName != "" && !strings.EqualFold(poolName, name) {
+				continue
+			}
+			if err := add("node_pool", name); err != nil {
+				return nil, err
+			}
+			if err := add("node_pool_vm_size", vm); err != nil {
+				return nil, err
+			}
+			if count, ok := p["count"]; ok {
+				if err := add("node_pool_count", fmt.Sprint(count)); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	return changes, nil
+}
+
+// appendFleetPreviewChanges reports a small, reviewed projection for Fleet
+// creation. Strategy contents and update payloads can contain arbitrary
+// operator data, so only stable shape/version fields are exposed.
+func appendFleetPreviewChanges(changes []core.Change, body map[string]any, memberCluster string) ([]core.Change, error) {
+	add := func(field, value string) error {
+		if value == "" {
+			return nil
+		}
+		if len(value) > 4096 || len(changes) >= 32 {
+			return core.Error("budget_exceeded", "creation preview exceeds operation summary limit")
+		}
+		changes = append(changes, core.Change{Field: field, After: value})
+		return nil
+	}
+	if location, ok := body["location"].(string); ok {
+		if err := add("location", location); err != nil {
+			return nil, err
+		}
+	}
+	if err := add("member_cluster", memberCluster); err != nil {
+		return nil, err
+	}
+	props := properties(body)
+	if group, ok := props["group"].(string); ok {
+		if err := add("member_group", group); err != nil {
+			return nil, err
+		}
+	}
+	if hub, ok := props["hubProfile"].(map[string]any); ok {
+		if dns, ok := hub["dnsPrefix"].(string); ok {
+			if err := add("hub_dns_prefix", dns); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if id, ok := props["updateStrategyId"].(string); ok {
+		if err := add("update_strategy_id", id); err != nil {
+			return nil, err
+		}
+	}
+	if strategy, ok := props["strategy"].(map[string]any); ok {
+		if stages, ok := strategy["stages"].([]any); ok {
+			if err := add("strategy_stage_count", fmt.Sprint(len(stages))); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if update, ok := props["managedClusterUpdate"].(map[string]any); ok {
+		if upgrade, ok := update["upgrade"].(map[string]any); ok {
+			if typ, ok := upgrade["type"].(string); ok {
+				if err := add("managed_cluster_update_type", typ); err != nil {
+					return nil, err
+				}
+			}
+			if version, ok := upgrade["kubernetesVersion"].(string); ok {
+				if err := add("kubernetes_version", version); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	return changes, nil
 }
 func properties(body map[string]any) map[string]any {
 	p, _ := body["properties"].(map[string]any)

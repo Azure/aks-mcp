@@ -86,13 +86,29 @@ IDs only and are no longer advertised or callable.
 `aks_inspect`, `k8s_inspect`, and `aks_fleet_inspect` also support
 `action=operation_status`, requiring `operation_id` plus `cluster` or `fleet`.
 The ID must belong to that domain, target and persisted configuration binding.
+The same tools, plus `inspektor_gadget_observability`, support
+`action=operations_list` with `cluster` (`fleet` for Fleet), optional `status`,
+`page_size`, and `cursor`. Status filters are `preparing`, `dispatched`, `running`,
+`succeeded`, `failed`, and `unknown`. The paginated result includes operation ID,
+public tool/action, target, status, update time and error code. It excludes request
+IDs, input hashes, polling references and raw parameters. Discovery requires the
+current target/domain scope and a matching operation binding, but no provider call.
 
 Kubernetes resource projections include `uid` and `resource_version`. Refresh
 these values before a modification or deletion. Azure ETags are exposed where
 available. The pinned APIs support conditions for cluster/node-pool PUT/DELETE
 and Fleet resource mutations; AKS start/stop do not support conditions.
 Configured target discovery includes available profile aliases and kinds, never
-profile bodies, credentials or identity material.
+profile bodies, credentials or identity material. It also returns
+`connection_mode` and `effective_access_level`; these describe configuration, not
+provider RBAC or resource existence. Optional profile `description` is a single-line
+operator-owned explanation limited to 512 bytes.
+
+Resource projections expose regular/init container names and images, Pod readiness,
+restart counts, waiting reason/message, last termination reason/exit code, owner
+references and equality selectors. Zero replica/readiness counts are preserved.
+Truncated projections report `projection_partial`, envelope `partial`, and a warning;
+selectors requiring expressions are not presented as complete equality selectors.
 
 ### Mutation parameters
 
@@ -195,8 +211,13 @@ parameters, remote manifests or URL fetching occurs. The implementation override
 only explicit resource identity fields and the documented optional replicas.
 The fixed writable schemas validate nested required fields before dispatch. Fleet
 update-run profiles must select either an inline strategy or an updateStrategyId.
-Dry-run is a local/read preflight, so service-side policy or quota can still reject
-a real write. Changing configuration requires restarting the server.
+Creation previews include the selected profile and a bounded summary of reviewed
+fields: Kubernetes replicas and regular/init container images; AKS location,
+version and node pool sizing; Fleet resource-specific creation settings. The
+summary never includes full manifests, environment variables, credentials or arbitrary
+profile properties. A preview that cannot fit the ledger's change budget fails
+before dispatch; it is never silently truncated. Dry-run is a local/read preflight,
+so service-side policy or quota can still reject a real write. Changing configuration requires restarting the server.
 
 Cluster/Fleet creation uses an already configured alias and resource ID, including
 its subscription/resource group/name. It cannot register a target dynamically.
@@ -277,14 +298,43 @@ ledger, new mutations fail closed. Persisted state contains hashes, safe project
 changes, status and a private polling reference; it does not contain credentials,
 raw arguments, manifests or raw provider responses.
 
-`state_dir` is trusted startup configuration. The default is an instance directory
-under the user's cache, derived from target/scope/profile bindings. Its directory
-and files use Unix modes 0700 and 0600; Windows deployments must use a private
-directory protected by the operator's ACLs. An exclusive OS lock prevents two processes
-from mutating the same ledger. Close the server cleanly when possible; after a
-crash, OS lock release permits reopening and recovery. Storage must provide local
-filesystem locking, atomic rename and durable flush semantics. Use a persistent
-volume when running in a container.
+`state_dir` is trusted startup configuration. Without it, a private locator under
+`$UserCacheDir/aks-mcp/operations` anchors the ledger to the canonical startup
+configuration file path. Configuration content changes do not move that ledger.
+Moving/copying the configuration file requires an explicit `state_dir` pointing to
+the existing ledger if recovery is required. The initial directory retains the legacy configuration hash for cross-version lock
+safety: different files with identical initial configuration share that ledger.
+Use explicit, distinct `state_dir` values only for intentionally independent deployments,
+not for parallel clients that need shared replay protection. Library callers without a file path
+retain configuration-hash isolation and should set `StateDir` for stable recovery.
+
+Each new record binds only its relevant target connection/scope, the profiles it
+used and any secondary Fleet member cluster. Azure operations bind to ARM identity;
+Kubernetes operations bind to their connection and actually used namespaces or
+cluster-scoped grant; adding an unrelated namespace does not invalidate them. Profile descriptions,
+permission ceilings and grants to unrelated targets do not invalidate recovery.
+Changing a used template or rebinding the relevant target rejects replay and status
+access; the history listing omits records whose authority no longer matches.
+
+On the first upgrade from full-configuration bindings, start with the original
+configuration unchanged. The locator preserves the original ledger directory and
+OS lock, including an empty ledger held by an old process. Matching old records are
+migrated conservatively: their old format cannot identify the used profile, so all
+profiles and Kubernetes scope grants then bound to that target remain in their binding. Fleet member additions
+also retain all then-configured candidate clusters. Later additions are unrelated.
+If configuration was changed before the first upgrade, restore it before migration;
+the server does not guess which old ledger or authority belongs to the new setup.
+Keep a backup before upgrading; do not run old and new servers concurrently.
+
+Directories and files use Unix modes 0700 and 0600; Windows deployments must use a
+private directory protected by the operator's ACLs. One process holds an exclusive
+OS lock for the ledger lifetime. Management startup acquires it immediately;
+readonly `operations_list`/`operation_status` acquires it lazily. Ordinary readonly
+provider queries do not need it. A second client receives `operation_store_busy`:
+close the first client, then retry using the same ledger. Selecting a fresh directory
+would discard replay protection and is not a recovery procedure. After a crash,
+OS lock release permits reopening. Storage must provide local filesystem locking,
+atomic rename and durable flush semantics. Use persistent storage in containers.
 
 After restart, `preparing` and `dispatched` records become `unknown`; an uncertain
 request is never automatically repeated. Running Azure operations retain their
@@ -309,8 +359,15 @@ Mutation `data` contains:
 | changes | Projected field/before/after changes; no full manifest |
 | concurrency_protection | Actual protection or its limitation |
 | error_code | Sanitized machine-readable failure code, if present |
+| error_details | Bounded provider code, HTTP status, request/correlation UUIDs and fixed troubleshooting hint, when available |
 
-`succeeded` means the request completed according to the provider API. For
+Schema errors identify the invalid schema-owned field and its accepted constraints;
+they do not echo caller values or unknown field names. Provider errors retain safe
+metadata for troubleshooting without exposing raw bodies, provider messages, tokens
+or secrets. Async failures preserve these details in the ledger across restarts.
+
+`running` means the provider accepted an asynchronous request. `succeeded` means
+the request completed according to the provider API. For
 Kubernetes, it does not imply a workload rollout is healthy or deletion has finished
 through finalizers. Inspect current resource state separately.
 
@@ -322,11 +379,10 @@ on the server before emitting structured content plus the JSON text fallback.
 Input branches reuse identical schema definitions without relaxing validation.
 Budgets, cursors, authorization and audit events retain individual operation IDs.
 
-The previous 33-tool catalog occupied 49,650 compact JSON bytes. The implemented
-all-domain catalogs measure 21,074 bytes (10 readonly tools) and 37,180 bytes
-(16 admin tools). Protocol tests
+The previous 33-tool catalog occupied 49,650 compact JSON bytes. Protocol tests
 limit the new all-domain readonly catalog to 30 KiB and the full 16-tool admin
-catalog to 40 KiB. These are byte budgets, not token estimates: clients differ in
+catalog to 40 KiB; the full 17-tool admin catalog including Gadget is limited to
+46 KiB. These are byte budgets, not token estimates: clients differ in
 how tool schemas are injected into prompts. Toolsets still allow clients to load
 only the domains they need. The server does not depend on dynamic tool discovery
 or a model-generated execution DSL.

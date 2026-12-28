@@ -350,3 +350,81 @@ func TestKubernetesRetryAfterNeverResendsMutation(t *testing.T) {
 		t.Fatal("unknown write replayed")
 	}
 }
+
+func TestCreatePreviewDistinguishesProfilesAndRefusesOversizedWrite(t *testing.T) {
+	var reads, writes atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writes.Add(1)
+		} else {
+			reads.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(404)
+		_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Status","reason":"NotFound","code":404}`))
+	}))
+	defer api.Close()
+	profiles := map[string]core.Profile{}
+	for _, alias := range []string{"small", "large", "oversized"} {
+		replicas, count := 1, 1
+		if alias == "large" {
+			replicas = 5
+		}
+		if alias == "oversized" {
+			count = 20
+		}
+		containers := []any{}
+		for i := 0; i < count; i++ {
+			containers = append(containers, map[string]any{"name": fmt.Sprintf("c%d", i), "image": "app:" + alias, "env": []any{map[string]any{"name": "PASSWORD", "value": "do-not-expose"}}})
+		}
+		body := map[string]any{"spec": map[string]any{"replicas": replicas, "selector": map[string]any{"matchLabels": map[string]any{"app": "api"}}, "template": map[string]any{"metadata": map[string]any{"labels": map[string]any{"app": "api"}}, "spec": map[string]any{"containers": containers, "initContainers": []any{map[string]any{"name": "setup", "image": "init:v1"}}}}}}
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		profiles[alias] = core.Profile{Kind: "kubernetes/Deployment", Targets: []string{"prod"}, Spec: raw}
+	}
+	rt := managementRuntime(t, api.URL, profiles, false)
+	cs, done := session(t, rt)
+	defer done()
+	for _, alias := range []string{"small", "large", "oversized"} {
+		for _, dry := range []bool{true, false} {
+			if alias != "oversized" && !dry {
+				continue
+			}
+			args := map[string]any{"action": "resource_create", "cluster": "prod", "name": "api", "profile": alias, "request_id": uuid.NewString(), "dry_run": dry}
+			out := groupedCall(t, cs, "k8s_admin", args)
+			raw, _ := json.Marshal(out)
+			if alias == "oversized" {
+				if !out.IsError {
+					t.Fatal("oversized summary accepted")
+				}
+				continue
+			}
+			if out.IsError || !strings.Contains(string(raw), "app:"+alias) || !strings.Contains(string(raw), "init_image/setup") || strings.Contains(string(raw), "do-not-expose") {
+				t.Fatalf("invalid preview %s", raw)
+			}
+			var result core.Result[core.MutationResult]
+			data, _ := json.Marshal(out.StructuredContent)
+			if err := json.Unmarshal(data, &result); err != nil {
+				t.Fatal(err)
+			}
+			want := "1"
+			if alias == "large" {
+				want = "5"
+			}
+			found := false
+			for _, change := range result.Data.Changes {
+				if change.Field == "replicas" && change.After == want {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatal("replica preview missing", result)
+			}
+		}
+	}
+	if writes.Load() != 0 || reads.Load() != 2 {
+		t.Fatalf("preview budget did not reject before provider access: reads=%d writes=%d", reads.Load(), writes.Load())
+	}
+}

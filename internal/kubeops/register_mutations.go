@@ -264,6 +264,10 @@ func (s *service) handleCreate(ctx context.Context, in resourceCreateInput) (cor
 		if e != nil {
 			return core.MutationPlan{}, e
 		}
+		changes, err := creationChanges(obj, kind, in.Profile)
+		if err != nil {
+			return core.MutationPlan{}, err
+		}
 		r, e := s.resource(ctx, in.Cluster, d, ns)
 		if e != nil {
 			return core.MutationPlan{}, e
@@ -277,7 +281,7 @@ func (s *service) handleCreate(ctx context.Context, in resourceCreateInput) (cor
 		if ns != "" {
 			resource = ns + "/" + resource
 		}
-		return core.MutationPlan{Resource: resource, Changes: []core.Change{{Field: "create", After: kind}}, ConcurrencyProtection: "atomic named create; existing resources are never replaced", Private: obj}, nil
+		return core.MutationPlan{Resource: resource, Changes: changes, ConcurrencyProtection: "atomic named create; existing resources are never replaced", Private: obj}, nil
 	}
 	apply := func(ctx context.Context, p core.MutationPlan) (core.MutationResult, string, error) {
 		obj := p.Private.(*unstructured.Unstructured)
@@ -291,6 +295,49 @@ func (s *service) handleCreate(ctx context.Context, in resourceCreateInput) (cor
 		return core.MutationResult{Status: "succeeded", Resource: p.Resource, Changes: p.Changes, ConcurrencyProtection: p.ConcurrencyProtection}, "", nil
 	}
 	return core.RunMutation(ctx, s.rt, "k8s_resource_create", in.Cluster, in.MutationInput, in, prepare, apply)
+}
+
+// creationChanges is a bounded confirmation summary. It intentionally omits
+// arbitrary profile fields while exposing the values users need to approve.
+func creationChanges(obj *unstructured.Unstructured, kind, profile string) ([]core.Change, error) {
+	if len(profile) > 128 {
+		return nil, core.Invalid("profile summary exceeds the bounded preview")
+	}
+	changes := []core.Change{{Field: "create", After: kind}, {Field: "profile", After: profile}}
+	if n, ok, _ := unstructured.NestedInt64(obj.Object, "spec", "replicas"); ok {
+		changes = append(changes, core.Change{Field: "replicas", After: fmt.Sprint(n)})
+	}
+	paths := [][]string{{"spec", "template", "spec", "containers"}, {"spec", "template", "spec", "initContainers"}}
+	if kind == "CronJob" {
+		paths = [][]string{{"spec", "jobTemplate", "spec", "template", "spec", "containers"}, {"spec", "jobTemplate", "spec", "template", "spec", "initContainers"}}
+	}
+	for _, path := range paths {
+		containerField, imagePrefix := "container", "image/"
+		if path[len(path)-1] == "initContainers" {
+			containerField, imagePrefix = "init_container", "init_image/"
+		}
+		items, _, _ := unstructured.NestedSlice(obj.Object, path...)
+		for _, item := range items {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			name, image := text(m, "name"), text(m, "image")
+			if len(imagePrefix+name) > 128 || len(image) > 4096 {
+				return nil, core.Invalid("container preview exceeds the bounded limit")
+			}
+			if name != "" {
+				changes = append(changes, core.Change{Field: containerField, After: name})
+			}
+			if image != "" {
+				changes = append(changes, core.Change{Field: imagePrefix + name, After: image})
+			}
+			if len(changes) > 32 {
+				return nil, core.Invalid("creation preview exceeds the bounded limit")
+			}
+		}
+	}
+	return changes, nil
 }
 
 // creationObject fixes the identity and validates all supported overrides before

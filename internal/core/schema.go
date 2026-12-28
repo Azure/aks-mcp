@@ -10,6 +10,7 @@ import (
 // domain handlers. A caller cannot turn a resource kind into an API path.
 func operationSchema(s *jsonschema.Schema, name string) {
 	enums := map[string][]string{
+		"status":        {"preparing", "dispatched", "running", "succeeded", "failed", "unknown"},
 		"gadget_name":   {"observe_dns", "observe_tcp", "observe_file_open", "observe_process_execution", "observe_signal", "observe_system_calls", "top_file", "top_tcp", "top_blockio", "profile_blockio", "tcpdump"},
 		"metric_target": {"cluster", "nodepool_vmss"},
 		"aggregations":  {"Average", "Minimum", "Maximum", "Total", "Count"},

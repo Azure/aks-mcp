@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Azure/aks-mcp/internal/core"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -74,19 +76,38 @@ type Condition struct {
 	Message string `json:"message,omitempty"`
 }
 type ResourceView struct {
-	Kind            string      `json:"kind"`
-	Name            string      `json:"name"`
-	Namespace       string      `json:"namespace,omitempty"`
-	UID             string      `json:"uid,omitempty"`
-	ResourceVersion string      `json:"resource_version,omitempty"`
-	Phase           string      `json:"phase,omitempty"`
-	Ready           int64       `json:"ready,omitempty"`
-	Desired         int64       `json:"desired,omitempty"`
-	Images          []string    `json:"images,omitempty"`
-	Conditions      []Condition `json:"conditions,omitempty"`
-	ServiceType     string      `json:"service_type,omitempty"`
-	ClusterIP       string      `json:"cluster_ip,omitempty"`
-	Volume          string      `json:"volume,omitempty"`
+	Kind              string            `json:"kind"`
+	Name              string            `json:"name"`
+	Namespace         string            `json:"namespace,omitempty"`
+	UID               string            `json:"uid,omitempty"`
+	ResourceVersion   string            `json:"resource_version,omitempty"`
+	Phase             string            `json:"phase,omitempty"`
+	Ready             *int64            `json:"ready,omitempty"`
+	Desired           *int64            `json:"desired,omitempty"`
+	Images            []string          `json:"images,omitempty"`
+	Containers        []ContainerView   `json:"containers,omitempty"`
+	InitContainers    []ContainerView   `json:"init_containers,omitempty"`
+	Owners            []OwnerView       `json:"owners,omitempty"`
+	Conditions        []Condition       `json:"conditions,omitempty"`
+	ServiceType       string            `json:"service_type,omitempty"`
+	ClusterIP         string            `json:"cluster_ip,omitempty"`
+	Volume            string            `json:"volume,omitempty"`
+	Selector          map[string]string `json:"selector,omitempty"`
+	ProjectionPartial bool              `json:"projection_partial,omitempty"`
+}
+type ContainerView struct {
+	Name                   string `json:"name"`
+	Image                  string `json:"image,omitempty"`
+	Ready                  *bool  `json:"ready,omitempty"`
+	RestartCount           *int32 `json:"restart_count,omitempty"`
+	WaitingReason          string `json:"waiting_reason,omitempty"`
+	WaitingMessage         string `json:"waiting_message,omitempty"`
+	LastTerminatedReason   string `json:"last_terminated_reason,omitempty"`
+	LastTerminatedExitCode *int32 `json:"last_terminated_exit_code,omitempty"`
+}
+type OwnerView struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
 }
 type EventView struct {
 	Name          string          `json:"name"`
@@ -318,7 +339,11 @@ func (s *service) list(ctx context.Context, in resourcesInput) (core.Result[core
 						partial = true
 						break
 					}
-					out = append(out, project(u, d.kind))
+					view := project(u, d.kind)
+					if view.ProjectionPartial {
+						partial = true
+					}
+					out = append(out, view)
 				}
 				if partial {
 					break
@@ -345,6 +370,13 @@ func (s *service) list(ctx context.Context, in resourcesInput) (core.Result[core
 	p, e := core.Paginate(ctx, s.rt, in.Pagination, in, out, partial)
 	res := core.Success(p)
 	res.Partial = p.Partial
+	for _, item := range p.Items {
+		if item.ProjectionPartial {
+			res.Partial = true
+			res.Warnings = append(res.Warnings, core.Warning{Code: "projection_truncated", Message: "Some resource fields exceeded the bounded projection"})
+			break
+		}
+	}
 	if p.Partial {
 		res.Partial = true
 		res.Warnings = append(res.Warnings, core.Warning{Code: "inventory_truncated", Message: "Inventory exceeds the collection budget; narrow namespaces or labels"})
@@ -367,7 +399,13 @@ func (s *service) get(ctx context.Context, in resourceGetInput) (core.Result[Res
 	if e != nil {
 		return core.Result[ResourceView]{}, kubeError(e)
 	}
-	return core.Success(project(*u, d.kind)), nil
+	view := project(*u, d.kind)
+	result := core.Success(view)
+	if view.ProjectionPartial {
+		result.Partial = true
+		result.Warnings = append(result.Warnings, core.Warning{Code: "projection_truncated", Message: "Some resource fields exceeded the bounded projection; inspect the resource in Kubernetes directly if needed"})
+	}
+	return result, nil
 }
 func text(u map[string]any, path ...string) string {
 	v, _, _ := unstructured.NestedString(u, path...)
@@ -377,30 +415,96 @@ func number(u map[string]any, path ...string) int64 {
 	v, _, _ := unstructured.NestedInt64(u, path...)
 	return v
 }
+func pointer[T any](v T) *T { return &v }
+func boundedInt32(v int64) (*int32, bool) {
+	if v < math.MinInt32 || v > math.MaxInt32 {
+		return nil, false
+	}
+	n := int32(v)
+	return &n, true
+}
 func project(u unstructured.Unstructured, kind string) ResourceView {
-	v := ResourceView{Kind: kind, Name: u.GetName(), Namespace: u.GetNamespace(), UID: string(u.GetUID()), ResourceVersion: u.GetResourceVersion(), Phase: text(u.Object, "status", "phase"), Ready: number(u.Object, "status", "readyReplicas"), Desired: number(u.Object, "spec", "replicas")}
+	v := ResourceView{Kind: kind, Name: u.GetName(), Namespace: u.GetNamespace(), UID: string(u.GetUID()), ResourceVersion: u.GetResourceVersion(), Phase: text(u.Object, "status", "phase")}
+	if n, ok, _ := unstructured.NestedInt64(u.Object, "status", "readyReplicas"); ok {
+		v.Ready = pointer(n)
+	}
+	if n, ok, _ := unstructured.NestedInt64(u.Object, "spec", "replicas"); ok {
+		v.Desired = pointer(n)
+	}
 	if kind == "DaemonSet" {
-		v.Ready = number(u.Object, "status", "numberReady")
-		v.Desired = number(u.Object, "status", "desiredNumberScheduled")
+		if n, ok, _ := unstructured.NestedInt64(u.Object, "status", "numberReady"); ok {
+			v.Ready = pointer(n)
+		}
+		if n, ok, _ := unstructured.NestedInt64(u.Object, "status", "desiredNumberScheduled"); ok {
+			v.Desired = pointer(n)
+		}
+	}
+	if v.Ready == nil && (kind == "Deployment" || kind == "StatefulSet" || kind == "DaemonSet" || kind == "ReplicaSet") {
+		z := int64(0)
+		v.Ready = &z
+	}
+	if v.Desired == nil {
+		switch kind {
+		case "Deployment", "StatefulSet", "ReplicaSet":
+			v.Desired = pointer(int64(1))
+		case "DaemonSet":
+			v.Desired = pointer(int64(0))
+		}
 	}
 	conditions, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
 	for _, item := range conditions {
-		c, ok := item.(map[string]any)
-		if ok {
-			v.Conditions = append(v.Conditions, Condition{text(c, "type"), text(c, "status"), text(c, "reason"), text(c, "message")})
+		if len(v.Conditions) >= 64 {
+			v.ProjectionPartial = true
+			break
+		}
+		if c, ok := item.(map[string]any); ok {
+			v.Conditions = append(v.Conditions, Condition{boundedString(text(c, "type"), &v.ProjectionPartial), boundedString(text(c, "status"), &v.ProjectionPartial), boundedString(text(c, "reason"), &v.ProjectionPartial), boundedString(text(c, "message"), &v.ProjectionPartial)})
 		}
 	}
-	containers, _, _ := unstructured.NestedSlice(u.Object, "spec", "containers")
+	containerPath := []string{"spec", "containers"}
+	initPath := []string{"spec", "initContainers"}
 	if kind != "Pod" {
-		containers, _, _ = unstructured.NestedSlice(u.Object, "spec", "template", "spec", "containers")
+		containerPath = []string{"spec", "template", "spec", "containers"}
+		initPath = []string{"spec", "template", "spec", "initContainers"}
 	}
-	for _, item := range containers {
-		c, ok := item.(map[string]any)
-		if ok {
-			v.Images = append(v.Images, text(c, "image"))
+	if kind == "CronJob" {
+		containerPath = []string{"spec", "jobTemplate", "spec", "template", "spec", "containers"}
+		initPath = []string{"spec", "jobTemplate", "spec", "template", "spec", "initContainers"}
+	}
+	v.Containers = projectContainers(u.Object, &v.ProjectionPartial, containerPath...)
+	v.InitContainers = projectContainers(u.Object, &v.ProjectionPartial, initPath...)
+	if kind == "Pod" {
+		enrichContainerStatus(u.Object, "containerStatuses", &v.Containers, &v.ProjectionPartial)
+		enrichContainerStatus(u.Object, "initContainerStatuses", &v.InitContainers, &v.ProjectionPartial)
+	}
+	for _, c := range append(append([]ContainerView{}, v.Containers...), v.InitContainers...) {
+		if c.Image != "" {
+			v.Images = append(v.Images, c.Image)
 		}
+	}
+	owners, _, _ := unstructured.NestedSlice(u.Object, "metadata", "ownerReferences")
+	for _, item := range owners {
+		if len(v.Owners) >= 64 {
+			v.ProjectionPartial = true
+			break
+		}
+		if m, ok := item.(map[string]any); ok {
+			k, n := boundedString(text(m, "kind"), &v.ProjectionPartial), boundedString(text(m, "name"), &v.ProjectionPartial)
+			if k != "" && n != "" {
+				v.Owners = append(v.Owners, OwnerView{Kind: k, Name: n})
+			}
+		}
+	}
+	if labels, ok, _ := unstructured.NestedStringMap(u.Object, "spec", "selector", "matchLabels"); ok {
+		v.Selector = boundedStringMap(labels, &v.ProjectionPartial)
+	}
+	if expressions, _, _ := unstructured.NestedSlice(u.Object, "spec", "selector", "matchExpressions"); len(expressions) > 0 {
+		v.ProjectionPartial = true
 	}
 	if kind == "Service" {
+		if labels, ok, _ := unstructured.NestedStringMap(u.Object, "spec", "selector"); ok {
+			v.Selector = boundedStringMap(labels, &v.ProjectionPartial)
+		}
 		v.ServiceType = text(u.Object, "spec", "type")
 		v.ClusterIP = text(u.Object, "spec", "clusterIP")
 	}
@@ -408,6 +512,97 @@ func project(u unstructured.Unstructured, kind string) ResourceView {
 		v.Volume = text(u.Object, "spec", "volumeName")
 	}
 	return v
+}
+func boundedString(s string, partial *bool) string {
+	if len(s) > 4096 {
+		*partial = true
+		n := 4096
+		for n > 0 && !utf8.ValidString(s[:n]) {
+			n--
+		}
+		return s[:n]
+	}
+	return s
+}
+func boundedStringMap(in map[string]string, partial *bool) map[string]string {
+	out := map[string]string{}
+	keys := make([]string, 0, len(in))
+	for key := range in {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		v := in[k]
+		if len(out) >= 64 {
+			*partial = true
+			break
+		}
+		if len(k) > 253 {
+			*partial = true
+			continue
+		}
+		out[k] = boundedString(v, partial)
+	}
+	return out
+}
+func projectContainers(obj map[string]any, partial *bool, path ...string) []ContainerView {
+	items, _, _ := unstructured.NestedSlice(obj, path...)
+	out := make([]ContainerView, 0, min(len(items), 64))
+	for _, item := range items {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		c := ContainerView{Name: boundedString(text(m, "name"), partial), Image: boundedString(text(m, "image"), partial)}
+		if c.Name == "" {
+			continue
+		}
+		if len(out) >= 64 {
+			*partial = true
+			break
+		}
+		out = append(out, c)
+	}
+	return out
+}
+func enrichContainerStatus(obj map[string]any, field string, containers *[]ContainerView, partial *bool) {
+	items, _, _ := unstructured.NestedSlice(obj, "status", field)
+	for _, item := range items {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		name := text(m, "name")
+		for i := range *containers {
+			if (*containers)[i].Name != name {
+				continue
+			}
+			if ready, ok, _ := unstructured.NestedBool(m, "ready"); ok {
+				(*containers)[i].Ready = pointer(ready)
+			}
+			if n, ok, _ := unstructured.NestedInt64(m, "restartCount"); ok {
+				if value, valid := boundedInt32(n); valid {
+					(*containers)[i].RestartCount = value
+				} else {
+					*partial = true
+				}
+			}
+			if state, ok, _ := unstructured.NestedMap(m, "state", "waiting"); ok {
+				(*containers)[i].WaitingReason = boundedString(text(state, "reason"), partial)
+				(*containers)[i].WaitingMessage = boundedString(text(state, "message"), partial)
+			}
+			if state, ok, _ := unstructured.NestedMap(m, "lastState", "terminated"); ok {
+				(*containers)[i].LastTerminatedReason = boundedString(text(state, "reason"), partial)
+				if n, ok, _ := unstructured.NestedInt64(state, "exitCode"); ok {
+					if value, valid := boundedInt32(n); valid {
+						(*containers)[i].LastTerminatedExitCode = value
+					} else {
+						*partial = true
+					}
+				}
+			}
+		}
+	}
 }
 func (s *service) events(ctx context.Context, in eventsInput) (core.Result[core.Page[EventView]], error) {
 	t, e := s.rt.Target(in.Cluster)

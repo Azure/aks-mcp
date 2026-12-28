@@ -12,6 +12,7 @@
   "profiles": {
     "cluster": {
       "kind": "aks/cluster",
+      "description": "Development AKS cluster profile",
       "targets": ["development"],
       "spec": {
         "location": "australiaeast",
@@ -25,6 +26,7 @@
     },
     "app": {
       "kind": "kubernetes/Deployment",
+      "description": "Example application deployed after cluster creation",
       "targets": ["development"],
       "min_replicas": 1,
       "max_replicas": 3,

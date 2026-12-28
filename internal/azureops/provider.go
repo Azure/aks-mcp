@@ -42,6 +42,8 @@ type TargetSummary struct {
 	Name                 string                `json:"name,omitempty"`
 	HasAzure             bool                  `json:"has_azure"`
 	HasKubernetes        bool                  `json:"has_kubernetes"`
+	ConnectionMode       string                `json:"connection_mode"`
+	EffectiveAccessLevel string                `json:"effective_access_level"`
 }
 type ClusterSummary struct {
 	ETag              string `json:"etag,omitempty"`
@@ -81,13 +83,15 @@ type ComputeSummary struct {
 	VMSize            string `json:"vm_size,omitempty"`
 }
 type FleetSummary struct {
-	Profiles          []core.ProfileSummary `json:"profiles,omitempty"`
-	ETag              string                `json:"etag,omitempty"`
-	Alias             string                `json:"alias"`
-	ResourceID        string                `json:"resource_id"`
-	Name              string                `json:"name"`
-	Location          string                `json:"location,omitempty"`
-	ProvisioningState string                `json:"provisioning_state,omitempty"`
+	Profiles             []core.ProfileSummary `json:"profiles,omitempty"`
+	ConnectionMode       string                `json:"connection_mode,omitempty"`
+	EffectiveAccessLevel string                `json:"effective_access_level,omitempty"`
+	ETag                 string                `json:"etag,omitempty"`
+	Alias                string                `json:"alias"`
+	ResourceID           string                `json:"resource_id"`
+	Name                 string                `json:"name"`
+	Location             string                `json:"location,omitempty"`
+	ProvisioningState    string                `json:"provisioning_state,omitempty"`
 }
 type FleetMemberSummary struct {
 	ETag              string `json:"etag,omitempty"`

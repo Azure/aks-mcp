@@ -67,7 +67,7 @@ func Register[I, O any](s *mcp.Server, rt *Runtime, name, toolset, description s
 			return nil, Invalid("arguments must be an object")
 		}
 		if e := inputValidator.Validate(fields); e != nil {
-			return nil, Invalid("arguments do not match the selected action schema")
+			return nil, validationFeedback(schema, fields)
 		}
 		for _, key := range []string{"cluster", "fleet"} {
 			if alias, ok := fields[key].(string); ok {

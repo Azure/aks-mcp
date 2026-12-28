@@ -3,7 +3,8 @@ package gadgetops
 import (
 	"context"
 	"encoding/json"
-	"github.com/google/uuid"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,7 +14,28 @@ import (
 	"github.com/Azure/aks-mcp/internal/core"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	"github.com/google/uuid"
 )
+
+func TestExtensionErrorsRetainSafeMetadataWithoutBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("x-ms-request-id", "77777777-7777-4777-8777-777777777777")
+		w.Header().Set("x-ms-correlation-request-id", "88888888-8888-4888-8888-888888888888")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":{"code":"AuthorizationFailed","message":"gadget-secret"}}`))
+	}))
+	defer server.Close()
+	p := NewExtensionProvider(testCredential{})
+	p.client = &http.Client{Transport: rewriteTransport{base: server.Client().Transport, endpoint: server.URL}}
+	_, err := p.Get(core.WithBudget(context.Background(), "gadget_is_deployed"), target())
+	if err == nil || strings.Contains(err.Error(), "gadget-secret") {
+		t.Fatalf("unsafe extension error: %v", err)
+	}
+	var te *core.ToolError
+	if !errors.As(err, &te) || te.Details == nil || te.Details.ProviderCode != "AuthorizationFailed" || te.Details.HTTPStatus != 403 || te.Details.RequestID == "" {
+		t.Fatalf("missing extension details: %v", err)
+	}
+}
 
 type testCredential struct{}
 
@@ -197,5 +219,63 @@ func TestExtensionPollReferenceAndRedirectBoundaries(t *testing.T) {
 	}
 	if requests.Load() != 1 {
 		t.Fatal("unexpected repeated request")
+	}
+}
+
+func TestExtensionDeleteAndFailedPollPreserveDetails(t *testing.T) {
+	for _, poll := range []bool{false, true} {
+		t.Run(fmt.Sprint(poll), func(t *testing.T) {
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("x-ms-request-id", "77777777-7777-4777-8777-777777777777")
+				w.Header().Set("x-ms-correlation-request-id", "88888888-8888-4888-8888-888888888888")
+				if poll {
+					if r.Method != http.MethodGet {
+						t.Error("poll wrote")
+					}
+					_, _ = w.Write([]byte(`{"properties":{"provisioningState":"Failed","error":{"code":"PolicyViolation","message":"never-echo-body"}}}`))
+				} else {
+					if r.Method != http.MethodDelete {
+						t.Error("unexpected method")
+					}
+					w.WriteHeader(403)
+					_, _ = w.Write([]byte(`{"error":{"code":"AuthorizationFailed","message":"never-echo-body"}}`))
+				}
+			}))
+			defer api.Close()
+			provider := NewExtensionProvider(testCredential{})
+			provider.client = &http.Client{Transport: rewriteTransport{base: api.Client().Transport, endpoint: api.URL}}
+			var details *core.ProviderErrorDetails
+			expectedStatus := 403
+			if poll {
+				path, err := extensionPath(target())
+				if err != nil {
+					t.Fatal(err)
+				}
+				ref := marshalReference(pollReference{Resource: path, Verb: http.MethodPut}, nil)
+				result, err := provider.Poll(mutationContext("gadget_operation_status"), target(), ref)
+				if err != nil || result.Status != "failed" {
+					t.Fatal(result, err)
+				}
+				details = result.ErrorDetails
+				expectedStatus = 200
+			} else {
+				rt, err := core.NewRuntime(core.Settings{AccessLevel: "admin", StateDir: t.TempDir(), Toolsets: []string{"gadget"}, Clusters: map[string]core.ClusterTarget{"dev": target()}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = rt.Close() }()
+				in := core.MutationInput{RequestID: uuid.NewString()}
+				result, err := core.RunMutation(mutationContext("gadget_undeploy"), rt, "gadget_undeploy", "dev", in, in, func(context.Context) (core.MutationPlan, error) { return core.MutationPlan{}, nil }, func(ctx context.Context, _ core.MutationPlan) (core.MutationResult, string, error) {
+					return provider.Delete(ctx, target())
+				})
+				if err != nil || result.Data.Status != "failed" {
+					t.Fatal(result, err)
+				}
+				details = result.Data.ErrorDetails
+			}
+			if details == nil || details.HTTPStatus != expectedStatus || details.RequestID == "" || details.CorrelationID == "" {
+				t.Fatal(details)
+			}
+		})
 	}
 }

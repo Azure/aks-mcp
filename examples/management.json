@@ -25,6 +25,7 @@
   "profiles": {
     "approved-api-image": {
       "kind": "image",
+      "description": "Approved API image for the development cluster",
       "targets": [
         "development"
       ],
@@ -34,6 +35,7 @@
     },
     "api-deployment": {
       "kind": "kubernetes/Deployment",
+      "description": "Managed API Deployment in the development namespace",
       "targets": [
         "development"
       ],
