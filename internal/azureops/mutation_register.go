@@ -322,7 +322,7 @@ func (m management) run(ctx context.Context, id string, envelope core.MutationIn
 				return core.MutationPlan{}, e
 			}
 			if a.aks {
-				body, e = projectAKSWrite(profile.Spec, a.nodePool)
+				body, e = projectAKSWriteMode(profile.Spec, a.nodePool, true)
 				if e != nil {
 					return core.MutationPlan{}, e
 				}
@@ -388,7 +388,11 @@ func (m management) run(ctx context.Context, id string, envelope core.MutationIn
 				return core.MutationPlan{}, core.Error("upstream_unavailable", "invalid resource representation")
 			}
 			for key, value := range properties(body) {
-				changes = append(changes, core.Change{Field: key, Before: fmt.Sprint(properties(before)[key]), After: fmt.Sprint(value)})
+				beforeValue := ""
+				if old, ok := properties(before)[key]; ok {
+					beforeValue = fmt.Sprint(old)
+				}
+				changes = append(changes, core.Change{Field: key, Before: beforeValue, After: fmt.Sprint(value)})
 			}
 		}
 		var payload any
@@ -608,7 +612,7 @@ func fleetCreateBody(raw []byte, kind string) (map[string]any, error) {
 	if json.Unmarshal(raw, &input) != nil {
 		return nil, core.Invalid("invalid Fleet profile JSON")
 	}
-	value, e := projectWriteValue(input, writeShapes[name])
+	value, e := projectWriteValueMode(input, writeShapes[name], true)
 	if e != nil {
 		return nil, core.Invalid("Fleet profile does not match the fixed writable schema: %s", e)
 	}
@@ -628,8 +632,8 @@ func fleetCreateBody(raw []byte, kind string) (map[string]any, error) {
 	if name == "UpdateRun" {
 		_, hasID := props["updateStrategyId"]
 		_, hasStrategy := props["strategy"]
-		if hasID && hasStrategy {
-			return nil, core.Invalid("profile must select either updateStrategyId or strategy")
+		if hasID == hasStrategy {
+			return nil, core.Invalid("profile must select exactly one of updateStrategyId or strategy")
 		}
 	}
 	if strategy, ok := props["strategy"].(map[string]any); ok {

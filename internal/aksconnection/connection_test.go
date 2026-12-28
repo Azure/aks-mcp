@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -303,5 +304,66 @@ func TestConnectionResponsesFailClosed(t *testing.T) {
 	metadata.Properties.PrivateFQDN = "c.azmk8s.io"
 	if _, err := New(nil).sanitize(encode(t, kube), metadata); err != nil {
 		t.Fatal("private AKS endpoint rejected", err)
+	}
+}
+
+func TestConnectionCancellationIsNotAnAuthenticationFailure(t *testing.T) {
+	for _, phase := range []string{"credential", "transport", "kubernetes-token"} {
+		for _, deadline := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/deadline=%v", phase, deadline), func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				if deadline {
+					cancel()
+					ctx, cancel = context.WithTimeout(context.Background(), 10*time.Millisecond)
+				}
+				defer cancel()
+				stop := func() {
+					if deadline {
+						<-ctx.Done()
+					} else {
+						cancel()
+					}
+				}
+				cred := credentialFunc(func(context.Context, policy.TokenRequestOptions) (azcore.AccessToken, error) {
+					if phase != "transport" {
+						stop()
+						return azcore.AccessToken{}, errors.New("provider credential error")
+					}
+					return azcore.AccessToken{Token: "test"}, nil
+				})
+				provider := New(cred)
+				provider.client = &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+					if phase != "transport" {
+						t.Fatal("unexpected network request")
+					}
+					stop()
+					return nil, errors.New("provider transport error")
+				})}
+				var err error
+				if phase == "kubernetes-token" {
+					transport := &boundTransport{origin: "https://example.invalid", credential: cred, base: transportFunc(func(*http.Request) (*http.Response, error) { t.Fatal("token failure reached network"); return nil, nil })}
+					req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://example.invalid/api", nil)
+					_, err = transport.RoundTrip(req)
+				} else {
+					var out map[string]any
+					err = provider.request(core.WithBudget(ctx, "k8s_resources_list"), testID, false, &out)
+				}
+				want := context.Canceled
+				if deadline {
+					want = context.DeadlineExceeded
+				}
+				if !errors.Is(err, want) {
+					t.Fatalf("got %v, want %v", err, want)
+				}
+				safe := core.SafeError(err)
+				code := "cancelled"
+				if deadline {
+					code = "deadline_exceeded"
+				}
+				if !strings.HasPrefix(safe.Error(), code+":") {
+					t.Fatal("wrong MCP error", safe)
+				}
+			})
+		}
 	}
 }

@@ -35,6 +35,10 @@ var writeShapes = func() map[string]*writeShape {
 }()
 
 func projectAKSWrite(raw []byte, nodePool bool) (map[string]any, error) {
+	return projectAKSWriteMode(raw, nodePool, false)
+}
+
+func projectAKSWriteMode(raw []byte, nodePool, rejectUnknown bool) (map[string]any, error) {
 	var value any
 	if json.Unmarshal(raw, &value) != nil {
 		return nil, core.Invalid("invalid AKS resource JSON")
@@ -43,7 +47,7 @@ func projectAKSWrite(raw []byte, nodePool bool) (map[string]any, error) {
 	if nodePool {
 		name = "AgentPool"
 	}
-	out, e := projectWriteValue(value, writeShapes[name])
+	out, e := projectWriteValueMode(value, writeShapes[name], rejectUnknown)
 	if e != nil {
 		return nil, core.Invalid("AKS resource does not match the fixed writable schema: %s", e)
 	}
@@ -62,7 +66,7 @@ func projectAKSWrite(raw []byte, nodePool bool) (map[string]any, error) {
 	return object, nil
 }
 
-func projectWriteValue(value any, shape *writeShape) (any, error) {
+func projectWriteValueMode(value any, shape *writeShape, rejectUnknown bool) (any, error) {
 	if shape == nil {
 		return nil, fmt.Errorf("missing writable shape")
 	}
@@ -78,10 +82,13 @@ func projectWriteValue(value any, shape *writeShape) (any, error) {
 			if !known {
 				child = shape.Additional
 			}
+			if child == nil && rejectUnknown {
+				return nil, fmt.Errorf("unsupported property in profile")
+			}
 			if child == nil || v == nil {
 				continue
 			}
-			projected, e := projectWriteValue(v, child)
+			projected, e := projectWriteValueMode(v, child, rejectUnknown)
 			if e != nil {
 				return nil, e
 			}
@@ -100,7 +107,7 @@ func projectWriteValue(value any, shape *writeShape) (any, error) {
 		}
 		result := make([]any, 0, len(items))
 		for _, v := range items {
-			projected, e := projectWriteValue(v, shape.Items)
+			projected, e := projectWriteValueMode(v, shape.Items, rejectUnknown)
 			if e != nil {
 				return nil, e
 			}

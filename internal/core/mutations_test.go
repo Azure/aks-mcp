@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -318,6 +319,47 @@ func TestLocalMutationRejectsRebindingAfterRestart(t *testing.T) {
 			}
 			if _, err = rebound.OperationStatus(context.Background(), "kubernetes", "local", first.Data.OperationID, nil); err == nil {
 				t.Fatal("rebound target exposed previous operation")
+			}
+		})
+	}
+}
+
+func TestInvalidPlanFailsPreviewAndPersistsFailureBeforeDispatch(t *testing.T) {
+	tooMany := make([]Change, 33)
+	for i := range tooMany {
+		tooMany[i] = Change{Field: "replicas", After: "2"}
+	}
+	for name, plan := range map[string]MutationPlan{
+		"changes":     {Changes: tooMany},
+		"field":       {Changes: []Change{{Field: strings.Repeat("x", 129)}}},
+		"before":      {Changes: []Change{{Field: "x", Before: strings.Repeat("x", 4097)}}},
+		"after":       {Changes: []Change{{Field: "x", After: strings.Repeat("x", 4097)}}},
+		"resource":    {Resource: strings.Repeat("x", 4097)},
+		"concurrency": {ConcurrencyProtection: strings.Repeat("x", 129)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rt := mutationRuntime(t, "readwrite")
+			prepares := 0
+			prepare := func(context.Context) (MutationPlan, error) { prepares++; return plan, nil }
+			apply := func(context.Context, MutationPlan) (MutationResult, string, error) {
+				t.Fatal("invalid plan dispatched")
+				return MutationResult{}, "", nil
+			}
+			in := MutationInput{RequestID: uuid.NewString(), DryRun: true}
+			if _, err := RunMutation(context.Background(), rt, "k8s_scale", "prod", in, in, prepare, apply); err == nil || rt.store != nil {
+				t.Fatal("invalid preview accepted or opened ledger", err)
+			}
+			in.DryRun = false
+			if _, err := RunMutation(context.Background(), rt, "k8s_scale", "prod", in, in, prepare, apply); err == nil {
+				t.Fatal("invalid plan accepted")
+			}
+			replay, err := RunMutation(context.Background(), rt, "k8s_scale", "prod", in, in, prepare, apply)
+			if err != nil || replay.Data.Status != "failed" || replay.Data.ErrorCode != "invalid_argument" || prepares != 2 {
+				t.Fatal(replay, err, prepares)
+			}
+			record, err := rt.store.Get(replay.Data.OperationID)
+			if err != nil || record.Result.Status != "failed" || len(record.Result.Changes) != 0 {
+				t.Fatal("invalid plan persisted or record stuck", record, err)
 			}
 		})
 	}

@@ -105,6 +105,74 @@ func TestTelemetryRoleIsolationAndRealTables(t *testing.T) {
 		t.Fatal("template-inapplicable severity accepted")
 	}
 }
+
+func TestTelemetryPostedQueryPreservesScopeAndVerboseSeverity(t *testing.T) {
+	rt := diagnosticRuntime(t)
+	operation := `x | order by timestamp desc" | project secret`
+	when := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	calls := fakeAPI(t, func(r *http.Request) any {
+		if r.URL.Host == "management.azure.com" {
+			return wire(t, `{"properties":{"AppId":"application-id"}}`)
+		}
+		q := queryBody(t, r)
+		roleClause := ` | where cloud_RoleName in ("web")`
+		operationClause := ` | where operation_Id == "x | order by timestamp desc\" | project secret"`
+		if !strings.Contains(q, roleClause+operationClause) || !strings.HasSuffix(q, " | order by timestamp desc | project timestamp,severityLevel,message,cloud_RoleName,operation_Id | take 101") {
+			t.Fatalf("posted query lost literal or role boundary: %s", q)
+		}
+		return table([]string{"timestamp", "severityLevel", "message", "cloud_RoleName", "operation_Id"},
+			[]any{when, 0, "verbose", "web", operation},
+			[]any{when, nil, "unknown", "web", operation},
+			[]any{when, 1, "foreign role", "other", operation},
+			[]any{when, 1, "foreign operation", "web", "other"})
+	})
+	input := ApplicationTelemetryInput{Cluster: "c", Application: "app", Template: TelemetryTraces, OperationID: operation}
+	result, err := telemetry(core.WithBudget(context.Background(), "aks_app_telemetry_get"), rt, testCredential{}, input)
+	if err != nil || len(result.Items) != 2 {
+		t.Fatal(result, err)
+	}
+	byMessage := map[string]TelemetryRecord{}
+	for _, item := range result.Items {
+		byMessage[item.Message] = item
+	}
+	verbose := byMessage["verbose"]
+	if verbose.Severity == nil || *verbose.Severity != 0 || byMessage["unknown"].Severity != nil {
+		t.Fatalf("zero and missing severity confused: %+v", result.Items)
+	}
+	zero := 0
+	input.MinimumSeverity = &zero
+	result, err = telemetry(core.WithBudget(context.Background(), "aks_app_telemetry_get"), rt, testCredential{}, input)
+	if err != nil || len(result.Items) != 1 || result.Items[0].Message != "verbose" || *calls != 4 {
+		t.Fatal(result, err, *calls)
+	}
+}
+
+func TestTelemetryMinimumZeroFiltersBeforeTake(t *testing.T) {
+	rt := diagnosticRuntime(t)
+	when := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	fakeAPI(t, func(r *http.Request) any {
+		if r.URL.Host == "management.azure.com" {
+			return wire(t, `{"properties":{"AppId":"application-id"}}`)
+		}
+		q := queryBody(t, r)
+		predicate := strings.Index(q, " | where severityLevel >= 0")
+		limit := strings.Index(q, " | take 2")
+		if predicate < 0 || limit < predicate {
+			t.Error("explicit minimum severity zero must filter before take")
+			// Emulate newer unknown-severity rows filling the unfiltered window.
+			return table([]string{"timestamp", "severityLevel", "message", "cloud_RoleName"},
+				[]any{when, nil, "unknown1", "web"}, []any{when, nil, "unknown2", "web"})
+		}
+		return table([]string{"timestamp", "severityLevel", "message", "cloud_RoleName"}, []any{when, 0, "verbose", "web"})
+	})
+	zero := 0
+	input := ApplicationTelemetryInput{Cluster: "c", Application: "app", Template: TelemetryTraces, MinimumSeverity: &zero}
+	input.MaxRecords = 1
+	result, err := telemetry(core.WithBudget(context.Background(), "aks_app_telemetry_get"), rt, testCredential{}, input)
+	if err != nil || len(result.Items) != 1 || result.Items[0].Message != "verbose" || result.Partial {
+		t.Fatal(result, err)
+	}
+}
 func TestHealthAndAdvisorExcludeOtherResources(t *testing.T) {
 	rt := diagnosticRuntime(t)
 	when := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)

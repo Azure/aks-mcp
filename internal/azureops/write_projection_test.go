@@ -2,6 +2,7 @@ package azureops
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -93,5 +94,31 @@ func TestProjectRejectsMalformedOrMissingIdentity(t *testing.T) {
 	}
 	if _, err := projectAKSWrite([]byte(`{"properties":{"count":"three"}}`), true); err == nil {
 		t.Fatal("accepted wrong scalar type")
+	}
+}
+
+func TestCreationProjectionRejectsUnknownWithoutEchoingField(t *testing.T) {
+	_, err := projectAKSWriteMode([]byte(`{"location":"eastus","properties":{"unknown_attacker_field":"secret"}}`), false, true)
+	if err == nil || strings.Contains(err.Error(), "unknown_attacker_field") || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("unexpected strict projection error: %v", err)
+	}
+}
+
+func TestFleetUpdateRunProfileRequiresExactlyOneStrategy(t *testing.T) {
+	for _, raw := range []string{
+		`{"properties":{"managedClusterUpdate":{"upgrade":{"type":"Full"}}}}`,
+		`{"properties":{"managedClusterUpdate":{"upgrade":{"type":"Full"}},"updateStrategyId":"id","strategy":{"stages":[{"name":"a"}]}}}`,
+	} {
+		if _, err := fleetCreateBody([]byte(raw), "fleet/update_run"); err == nil {
+			t.Fatalf("accepted invalid strategy selection: %s", raw)
+		}
+	}
+	for _, raw := range []string{
+		`{"properties":{"managedClusterUpdate":{"upgrade":{"type":"Full"}},"updateStrategyId":"id"}}`,
+		`{"properties":{"managedClusterUpdate":{"upgrade":{"type":"Full"}},"strategy":{"stages":[{"name":"a"}]}}}`,
+	} {
+		if _, err := fleetCreateBody([]byte(raw), "fleet/update_run"); err != nil {
+			t.Fatalf("rejected valid strategy selection: %v", err)
+		}
 	}
 }

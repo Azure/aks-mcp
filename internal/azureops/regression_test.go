@@ -58,6 +58,17 @@ func TestARMCollectionContinuationAndCachedPages(t *testing.T) {
 		t.Fatal(second, e, calls)
 	}
 }
+
+func TestCachedTargetPagesUseAliasOrder(t *testing.T) {
+	rt, _ := core.NewRuntime(core.Settings{})
+	ctx := core.WithBudget(context.Background(), "aks_targets_list")
+	page, err := cachedPage(ctx, rt, Pagination{PageSize: 10}, SubscriptionInput{}, func() (Page[TargetSummary], error) {
+		return Page[TargetSummary]{Items: []TargetSummary{{Alias: "z"}, {Alias: "a"}}}, nil
+	})
+	if err != nil || len(page.Data.Items) != 2 || page.Data.Items[0].Alias != "a" || page.Data.Items[1].Alias != "z" {
+		t.Fatalf("unexpected alias ordering: %#v %v", page, err)
+	}
+}
 func TestARMRejectsContinuationOutsideResourcePath(t *testing.T) {
 	calls := 0
 	p := armTestProvider(t, func(w http.ResponseWriter, r *http.Request) {

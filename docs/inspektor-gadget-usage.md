@@ -139,3 +139,9 @@ expressions, remote instance IDs and unbounded detached captures are not support
 This version exposes common workload/label/node selection; old gadget-specific
 free-form filters are not translated. Raw events are projected, and events whose
 namespace, pod, container or label scope cannot be verified are discarded.
+
+Operation recovery uses a conservative binding to the entire opted-in target policy.
+Changing its namespace allowlist can make prior Gadget operations unavailable even
+when the changed namespace was unrelated. This differs from the narrower binding
+used for Kubernetes resource mutations. Capture data is still local to the process;
+retaining the ledger does not preserve capture results after restart.

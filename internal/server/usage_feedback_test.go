@@ -92,3 +92,21 @@ func TestFleetDiscoveryDescribesConfiguredCapabilities(t *testing.T) {
 		t.Fatal("profile body leaked")
 	}
 }
+
+func TestDiscoveryAllowsOmittedArgumentsButRejectsNonObjects(t *testing.T) {
+	cs, ctx := connect(t, core.Settings{})
+	out, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "aks_targets"})
+	if err != nil || out.IsError {
+		t.Fatal("omitted optional arguments rejected", out, err)
+	}
+	for _, raw := range []json.RawMessage{json.RawMessage(`null`), json.RawMessage(`[]`), json.RawMessage(`"value"`)} {
+		out, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: "aks_targets", Arguments: raw})
+		if err == nil && !out.IsError {
+			t.Fatal("non-object arguments accepted", string(raw))
+		}
+	}
+	out, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: "k8s_inspect"})
+	if err == nil && !out.IsError {
+		t.Fatal("required action lost")
+	}
+}

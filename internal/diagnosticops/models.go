@@ -216,7 +216,7 @@ type TelemetryRecord struct {
 	Success     *bool     `json:"success,omitempty"`
 	RoleName    string    `json:"role_name,omitempty"`
 	OperationID string    `json:"operation_id,omitempty"`
-	Severity    int       `json:"severity,omitempty"`
+	Severity    *int      `json:"severity,omitempty"`
 	Message     string    `json:"message,omitempty"`
 }
 type Recommendation struct {

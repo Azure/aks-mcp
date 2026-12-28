@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -204,7 +205,7 @@ func TestPrepareUsesBudgetAndBindsWorkloadNode(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "workload", Namespace: "default"}, Spec: v1.PodSpec{NodeName: "n"}})
 			return
 		}
-		if r.URL.Path != "/api/v1/namespaces/gadget/pods" || r.URL.Query().Get("labelSelector") != "k8s-app=gadget" || r.URL.Query().Get("fieldSelector") != "spec.nodeName=n" || r.URL.Query().Get("limit") != "5" {
+		if r.URL.Path != "/api/v1/namespaces/gadget/pods" || r.URL.Query().Get("labelSelector") != "k8s-app=gadget" || r.URL.Query().Get("fieldSelector") != "spec.nodeName=n" || r.URL.Query().Get("limit") != "100" {
 			t.Errorf("incorrect runtime list %s", r.URL)
 		}
 		list := v1.PodList{Items: []v1.Pod{{ObjectMeta: metav1.ObjectMeta{Name: "gadget-abc", Namespace: "gadget", Labels: map[string]string{"k8s-app": "gadget"}}, Spec: v1.PodSpec{NodeName: "n"}, Status: v1.PodStatus{Phase: v1.PodRunning, Conditions: []v1.PodCondition{{Type: v1.PodReady, Status: v1.ConditionTrue}}}}}}
@@ -249,5 +250,51 @@ func TestCollectorRejectsMalformedMetadataAndConflictingNode(t *testing.T) {
 	raw, err := stampNode([]byte(`{"timestamp":18446744073709551615}`), "n")
 	if err != nil || !bytes.Contains(raw, []byte("18446744073709551615")) {
 		t.Fatalf("precision lost: %s %v", raw, err)
+	}
+}
+
+func TestPrepareFiltersRolloutPodsBeforeApplyingNodeLimit(t *testing.T) {
+	for _, ready := range []int{4, 5} {
+		t.Run(fmt.Sprint(ready), func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("limit") != "100" {
+					t.Error("rollout discovery must allow a bounded superset")
+				}
+				list := v1.PodList{}
+				for i := range ready {
+					pod := v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("ready-%d", i), Namespace: "gadget", Labels: map[string]string{"k8s-app": "gadget"}}, Spec: v1.PodSpec{NodeName: fmt.Sprintf("node-%d", i)}, Status: v1.PodStatus{Phase: v1.PodRunning, Conditions: []v1.PodCondition{{Type: v1.PodReady, Status: v1.ConditionTrue}}}}
+					old := pod.DeepCopy()
+					old.Name = fmt.Sprintf("terminating-%d", i)
+					now := metav1.Now()
+					old.DeletionTimestamp = &now
+					list.Items = append(list.Items, *old, pod)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(list)
+			}))
+			defer server.Close()
+			collector := NewCollector(func(context.Context, core.ClusterTarget) (*rest.Config, error) { return testTLSConfig(server), nil })
+			spec := CaptureSpec{RuntimeNamespace: "gadget", Namespace: "default", Image: "mcr.microsoft.com/oss/v2/inspektor-gadget/gadget/trace_dns:v0.56.2", Duration: time.Second}
+			prepared, err := collector.Prepare(mutationContext("gadget_start"), core.ClusterTarget{}, spec)
+			if ready > 4 {
+				if err == nil || !strings.Contains(err.Error(), "specify a pod or node") {
+					t.Fatalf("missing selection guidance: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal("rollout rejected", err)
+			}
+			defer func() { _ = prepared.Close() }()
+			pods := prepared.(*capture).pods
+			if len(pods) != 4 {
+				t.Fatalf("wrong rollout selection: %+v", pods)
+			}
+			for _, pod := range pods {
+				if !strings.HasPrefix(pod.name, "ready-") {
+					t.Fatalf("terminating pod selected: %+v", pod)
+				}
+			}
+		})
 	}
 }

@@ -52,3 +52,27 @@ func TestMutationTransportEnforcesDispatchBoundary(t *testing.T) {
 		t.Fatal("readonly query POST blocked", e, calls)
 	}
 }
+
+func TestOnlyReviewedReadQueriesCanPostWithoutDispatch(t *testing.T) {
+	calls := 0
+	transport := BudgetTransport{Base: mutationTestTransport(func(*http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+	})}
+	for _, op := range []string{"unknown_operation", "", "aks_cluster_get", "k8s_resources_list", "aks_cluster_start", "aks_control_plane_logs_get", "aks_app_telemetry_get"} {
+		req, _ := http.NewRequestWithContext(WithBudget(context.Background(), op), http.MethodPost, "https://api.loganalytics.io/fixed", nil)
+		before := calls
+		res, err := transport.RoundTrip(req)
+		if res != nil {
+			_ = res.Body.Close()
+		}
+		allowed := op == "aks_control_plane_logs_get" || op == "aks_app_telemetry_get"
+		if allowed {
+			if err != nil || calls != before+1 {
+				t.Fatalf("fixed read %s blocked: %v", op, err)
+			}
+		} else if err == nil || calls != before {
+			t.Fatalf("uncatalogued POST %s reached transport: %v", op, err)
+		}
+	}
+}

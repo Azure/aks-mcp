@@ -101,6 +101,35 @@ func TestScaleDryRunAndRequestReplay(t *testing.T) {
 	}
 }
 
+func TestScalePreviewUsesDefaultReplicasButPreservesExplicitZero(t *testing.T) {
+	for _, tc := range []struct{ spec, before string }{{`{}`, "1"}, {`{"replicas":0}`, "0"}, {`{"replicas":3}`, "3"}} {
+		t.Run(tc.before, func(t *testing.T) {
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/apis/apps/v1/namespaces/allowed/deployments/api" {
+					t.Errorf("preview dispatched unexpected request: %s %s", r.Method, r.URL)
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"api","namespace":"allowed","resourceVersion":"7"},"spec":%s}`, tc.spec)
+			}))
+			defer api.Close()
+			rt := managementRuntime(t, api.URL, nil, false)
+			cs, done := session(t, rt)
+			defer done()
+			result := groupedCall(t, cs, "k8s_modify", map[string]any{"action": "scale", "cluster": "prod", "kind": "deployment", "name": "api", "namespace": "allowed", "resource_version": "7", "replicas": 2, "request_id": uuid.NewString(), "dry_run": true})
+			if result.IsError {
+				t.Fatal(toolText(result))
+			}
+			data := structured(t, result)["data"].(map[string]any)
+			changes := data["changes"].([]any)
+			if len(changes) != 1 || changes[0].(map[string]any)["before"] != tc.before || changes[0].(map[string]any)["after"] != "2" {
+				t.Fatal("incorrect replica preview", changes)
+			}
+		})
+	}
+}
+
 func TestImageSetUsesTrustedProfileAndNamedContainer(t *testing.T) {
 	var writes atomic.Int32
 	var patch []map[string]any

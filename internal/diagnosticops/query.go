@@ -2,12 +2,13 @@ package diagnosticops
 
 import (
 	"fmt"
-	"github.com/Azure/aks-mcp/internal/core"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/Azure/aks-mcp/internal/core"
 )
 
 var safeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
@@ -23,7 +24,7 @@ func KQLLiteral(value string) (string, error) {
 	return `"` + strings.ReplaceAll(strings.ReplaceAll(value, `\`, `\\`), `"`, `\"`) + `"`, nil
 }
 
-func fixedTelemetryQuery(template TelemetryTemplate, resourceID string, start, end string, role, operation string, success *bool, severity int) (string, error) {
+func fixedTelemetryQuery(template TelemetryTemplate, resourceID string, start, end string, roles []string, role, operation string, success *bool, severity *int) (string, error) {
 	_ = resourceID // The App Insights appId endpoint provides resource scope.
 	base := map[TelemetryTemplate]string{
 		TelemetryRequests:     "requests",
@@ -35,6 +36,18 @@ func fixedTelemetryQuery(template TelemetryTemplate, resourceID string, start, e
 		return "", fmt.Errorf("unsupported telemetry template")
 	}
 	q := base + " | where timestamp between (datetime(" + start + ") .. datetime(" + end + "))"
+	if len(roles) == 0 {
+		return "", fmt.Errorf("application has no configured roles")
+	}
+	roleLiterals := make([]string, 0, len(roles))
+	for _, allowedRole := range roles {
+		v, e := KQLLiteral(allowedRole)
+		if e != nil {
+			return "", e
+		}
+		roleLiterals = append(roleLiterals, v)
+	}
+	q += " | where cloud_RoleName in (" + strings.Join(roleLiterals, ",") + ")"
 	if role != "" {
 		v, e := KQLLiteral(role)
 		if e != nil {
@@ -52,8 +65,8 @@ func fixedTelemetryQuery(template TelemetryTemplate, resourceID string, start, e
 	if success != nil && (template == TelemetryRequests || template == TelemetryDependencies) {
 		q += fmt.Sprintf(" | where success == %t", *success)
 	}
-	if template == TelemetryTraces && severity > 0 {
-		q += fmt.Sprintf(" | where severityLevel >= %d", severity)
+	if template == TelemetryTraces && severity != nil {
+		q += fmt.Sprintf(" | where severityLevel >= %d", *severity)
 	}
 	projection := map[TelemetryTemplate]string{TelemetryRequests: "timestamp,name,resultCode,duration,success,cloud_RoleName,operation_Id", TelemetryDependencies: "timestamp,name,type,resultCode,duration,success,cloud_RoleName,operation_Id", TelemetryExceptions: "timestamp,type,outerMessage,cloud_RoleName,operation_Id", TelemetryTraces: "timestamp,severityLevel,message,cloud_RoleName,operation_Id"}[template]
 	return q + " | order by timestamp desc | project " + projection, nil

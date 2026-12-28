@@ -101,7 +101,11 @@ func RunMutation(ctx context.Context, rt *Runtime, operation, target string, inp
 		if e != nil {
 			return Result[MutationResult]{}, e
 		}
-		return Success(planResult(plan, "preview")), nil
+		preview := planResult(plan, "preview")
+		if e = validateMutationFields(preview); e != nil {
+			return Result[MutationResult]{}, e
+		}
+		return Success(preview), nil
 	}
 	store, release, e := rt.acquireOperations()
 	if e != nil {
@@ -149,6 +153,9 @@ func RunMutation(ctx context.Context, rt *Runtime, operation, target string, inp
 		return Success(record.Result), nil
 	}
 	plan, e := prepareMutation(ctx, prepare)
+	if e == nil {
+		e = validateMutationFields(planResult(plan, "preview"))
+	}
 	if e != nil {
 		record.Result.Status = "failed"
 		record.Result.ErrorCode = mutationErrorCode(e)

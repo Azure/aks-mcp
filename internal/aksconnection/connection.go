@@ -98,6 +98,9 @@ func (p *Provider) request(ctx context.Context, resourceID string, credentials b
 	}
 	token, err := p.credential.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{armOrigin + "/.default"}})
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return core.Error("upstream_unauthorized", "Azure authentication failed for AKS connection")
 	}
 	req, err := http.NewRequestWithContext(ctx, method, armOrigin+path, nil)
@@ -109,6 +112,9 @@ func (p *Provider) request(ctx context.Context, resourceID string, credentials b
 	// #nosec G704 -- Config validates the configured AKS resource ID; armOrigin is fixed HTTPS and New disables redirects.
 	res, err := p.client.Do(req)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return core.Error("upstream_unavailable", "AKS connection request failed")
 	}
 	defer func() { _ = res.Body.Close() }()
@@ -127,6 +133,9 @@ func (p *Provider) request(ctx context.Context, resourceID string, credentials b
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, maxConnectionBytes+1))
 	if err != nil || len(body) > maxConnectionBytes || json.Unmarshal(body, out) != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return invalidConnection()
 	}
 	return nil
@@ -206,6 +215,9 @@ func (t *boundTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if t.credential != nil {
 		token, err := t.credential.GetToken(req.Context(), policy.TokenRequestOptions{Scopes: []string{aksScope}})
 		if err != nil {
+			if req.Context().Err() != nil {
+				return nil, req.Context().Err()
+			}
 			return nil, core.Error("upstream_unauthorized", "AKS Microsoft Entra authentication failed")
 		}
 		req = req.Clone(req.Context())

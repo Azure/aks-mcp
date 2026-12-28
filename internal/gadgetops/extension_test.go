@@ -10,11 +10,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Azure/aks-mcp/internal/core"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestExtensionErrorsRetainSafeMetadataWithoutBody(t *testing.T) {
@@ -277,5 +279,80 @@ func TestExtensionDeleteAndFailedPollPreserveDetails(t *testing.T) {
 				t.Fatal(details)
 			}
 		})
+	}
+}
+
+func TestExtensionPollCancelledIsTerminalFailure(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"properties":{"provisioningState":"Cancelled","error":{"code":"Cancelled"}}}`))
+	}))
+	defer api.Close()
+	p := NewExtensionProvider(testCredential{})
+	p.client = &http.Client{Transport: rewriteTransport{base: api.Client().Transport, endpoint: api.URL}}
+	path, err := extensionPath(target())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := marshalReference(pollReference{Resource: path, Verb: http.MethodPut}, nil)
+	result, err := p.Poll(mutationContext("gadget_operation_status"), target(), ref)
+	if err != nil || result.Status != "failed" || result.ErrorCode != "operation_failed" {
+		t.Fatalf("cancelled state was not terminal: %+v %v", result, err)
+	}
+}
+
+func TestCancelledRemovalReleasesCaptureGateThroughMCPStatus(t *testing.T) {
+	rt := testRuntime(t)
+	var deleting atomic.Bool
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodDelete {
+			deleting.Store(true)
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		state := "Succeeded"
+		if deleting.Load() {
+			state = "Cancelled"
+		}
+		_, _ = fmt.Fprintf(w, `{"properties":{"extensionType":"microsoft.inspektorgadget","provisioningState":%q}}`, state)
+	}))
+	defer api.Close()
+	provider := NewExtensionProvider(testCredential{})
+	provider.client = &http.Client{Transport: rewriteTransport{base: api.Client().Transport, endpoint: api.URL}}
+	svc := NewService(rt, &fakeCollector{}, provider)
+	defer func() { _ = svc.Close() }()
+	in := ExtensionInput{MutationInput: core.MutationInput{RequestID: uuid.NewString()}, TargetInput: TargetInput{Cluster: "dev"}}
+	removed, err := svc.extensionMutation(mutationContext("gadget_undeploy"), "gadget_undeploy", in)
+	if err != nil || removed.Data.Status != "running" || svc.draining["dev"] == "" {
+		t.Fatalf("removal failed to hold gate: %+v %v", removed, err)
+	}
+	server := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil)
+	if err := Register(server, svc); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	a, b := mcp.NewInMemoryTransports()
+	ss, err := server.Connect(ctx, a, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ss.Close() }()
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "fixture-client", Version: "1"}, nil).Connect(ctx, b, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cs.Close() }()
+	status, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "inspektor_gadget_observability", Arguments: map[string]any{"action": "operation_status", "cluster": "dev", "operation_id": removed.Data.OperationID}})
+	if err != nil || status.IsError {
+		t.Fatalf("MCP poll failed: %+v %v", status, err)
+	}
+	raw, _ := json.Marshal(status.StructuredContent)
+	if !strings.Contains(string(raw), `"status":"failed"`) {
+		t.Fatalf("cancelled removal did not reach terminal state: %s", raw)
+	}
+	started, err := svc.captureMutation(mutationContext("gadget_start"), "gadget_start", newCapture())
+	if err != nil || started.Data.Mutation.Status != "succeeded" {
+		t.Fatalf("cancelled removal retained capture gate: %+v %v", started, err)
 	}
 }

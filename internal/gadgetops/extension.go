@@ -235,7 +235,7 @@ func (p *ExtensionProvider) Poll(ctx context.Context, target core.ClusterTarget,
 	if ref.Verb == http.MethodPut && state == "succeeded" {
 		return core.MutationResult{Status: "succeeded", Resource: path}, nil
 	}
-	if state == "failed" || state == "canceled" {
+	if state == "failed" || state == "canceled" || state == "cancelled" {
 		detailErr := core.ParseProviderError(status, headerMap(headers), raw, core.Error("operation_failed", "Gadget extension operation failed"))
 		return core.MutationResult{Status: "failed", ErrorCode: "operation_failed", ErrorDetails: core.ErrorDetails(detailErr)}, nil
 	}

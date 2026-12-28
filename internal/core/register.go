@@ -167,7 +167,11 @@ func registerGroup(s *mcp.Server, rt *Runtime, name string) error {
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readonly, DestructiveHint: ptr(!readonly), IdempotentHint: readonly, OpenWorldHint: ptr(true)}}
 	s.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var fields map[string]json.RawMessage
-		if e := json.Unmarshal(req.Params.Arguments, &fields); e != nil || fields == nil {
+		rawArguments := req.Params.Arguments
+		if len(rawArguments) == 0 {
+			rawArguments = json.RawMessage(`{}`)
+		}
+		if e := json.Unmarshal(rawArguments, &fields); e != nil || fields == nil {
 			return toolFailure(Invalid("arguments must be an object")), nil
 		}
 		selector := "action"

@@ -27,7 +27,7 @@ func managementSettings(t *testing.T) core.Settings {
 		"pool":      {Kind: "aks/nodepool", Targets: []string{"c"}, Spec: []byte(`{"properties":{"count":2,"vmSize":"Standard_D4s_v5","mode":"User","osType":"Linux"}}`)},
 		"fleet":     {Kind: "fleet/fleet", Targets: []string{"f"}, Spec: []byte(`{"location":"eastus","properties":{}}`)},
 		"strategy":  {Kind: "fleet/update_strategy", Targets: []string{"f"}, Spec: []byte(`{"properties":{"strategy":{"stages":[{"name":"canary","groups":[{"name":"a"}]}]}}}`)},
-		"run":       {Kind: "fleet/update_run", Targets: []string{"f"}, Spec: []byte(`{"properties":{"managedClusterUpdate":{"type":"Full","upgrade":{"type":"Full","kubernetesVersion":"1.30"}},"strategy":{"stages":[{"name":"canary","groups":[{"name":"a"}]}]}}}`)},
+		"run":       {Kind: "fleet/update_run", Targets: []string{"f"}, Spec: []byte(`{"properties":{"managedClusterUpdate":{"upgrade":{"type":"Full","kubernetesVersion":"1.30"}},"strategy":{"stages":[{"name":"canary","groups":[{"name":"a"}]}]}}}`)},
 		"placement": {Kind: "fleet/placement", Targets: []string{"f"}, Spec: []byte(`{"apiVersion":"ignored/v1","kind":"Ignored","metadata":{"name":"ignored","namespace":"wrong"},"spec":{"resourceSelectors":[{"group":"","version":"v1","kind":"Namespace","name":"allowed"}]}}`)},
 	}}
 }
@@ -108,7 +108,7 @@ func TestCreationPreviewUsesReviewedFieldsAndEnforcesBudget(t *testing.T) {
 func TestDiscoveryReportsEffectiveAccessConnectionAndProfiles(t *testing.T) {
 	settings := managementSettings(t)
 	settings.AccessLevel = "admin"
-	settings.Clusters["c"] = core.ClusterTarget{ResourceID: clusterID, SubscriptionID: "s", Name: "c", AccessLevel: "readwrite", KubernetesConnection: "kubeconfig", KubeContext: "dev", Namespaces: []string{"default"}, DefaultNamespace: "default"}
+	settings.Clusters["c"] = core.ClusterTarget{ResourceID: clusterID, SubscriptionID: "s", Name: "c", AccessLevel: "readwrite", KubernetesConnection: "kubeconfig", KubeContext: "dev", Namespaces: []string{"default"}, DefaultNamespace: "default", AllowClusterScoped: true, Gadget: &core.GadgetSettings{AllowNodeObservation: true}}
 	p := NewARMProvider(settings.Clusters, settings.Fleets, nil, testCredential{})
 	rt, err := core.NewRuntime(settings)
 	if err != nil {
@@ -141,7 +141,7 @@ func TestDiscoveryReportsEffectiveAccessConnectionAndProfiles(t *testing.T) {
 		t.Fatalf("invalid discovery result %s: %v", wire, err)
 	}
 	target := result.Data.Items[0]
-	if target.EffectiveAccessLevel != "readwrite" || target.ConnectionMode != "kubeconfig" || len(target.Profiles) == 0 {
+	if target.EffectiveAccessLevel != "readwrite" || target.ConnectionMode != "kubeconfig" || len(target.Profiles) == 0 || target.GadgetEnabled || target.AllowNodeObservation {
 		t.Fatalf("discovery omitted effective metadata: %+v", target)
 	}
 }
@@ -264,6 +264,11 @@ func TestEveryARMManagementActionUsesFixedPathAndVerb(t *testing.T) {
 			}
 			r, data := managementCall(t, cs, tc.tool, args)
 			requireStatus(t, r, data, "preview")
+			if tc.action == "member_group_set" {
+				if len(data.Changes) != 1 || data.Changes[0].Field != "group" || data.Changes[0].Before != "" || data.Changes[0].After != "canary" {
+					t.Fatal("unset group must have an empty Before value", data.Changes)
+				}
+			}
 			if tc.create {
 				fields := map[string]string{}
 				for _, change := range data.Changes {

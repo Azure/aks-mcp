@@ -321,7 +321,7 @@ func (s *service) list(ctx context.Context, in resourcesInput) (core.Result[core
 		return core.Result[core.Page[ResourceView]]{}, e
 	}
 	out := []ResourceView{}
-	partial := false
+	inventoryPartial := false
 	if in.Cursor == "" {
 		for nsIndex, ns := range nss {
 			r, e := s.resource(ctx, in.Cluster, d, ns)
@@ -336,21 +336,18 @@ func (s *service) list(ctx context.Context, in resourcesInput) (core.Result[core
 				}
 				for _, u := range list.Items {
 					if len(out) >= 1000 {
-						partial = true
+						inventoryPartial = true
 						break
 					}
 					view := project(u, d.kind)
-					if view.ProjectionPartial {
-						partial = true
-					}
 					out = append(out, view)
 				}
-				if partial {
+				if inventoryPartial {
 					break
 				}
 				if list.GetContinue() != "" {
 					if len(out) >= 1000 {
-						partial = true
+						inventoryPartial = true
 						break
 					}
 					cont = list.GetContinue()
@@ -358,16 +355,16 @@ func (s *service) list(ctx context.Context, in resourcesInput) (core.Result[core
 				}
 				break
 			}
-			if partial || len(out) >= 1000 {
+			if inventoryPartial || len(out) >= 1000 {
 				if nsIndex < len(nss)-1 {
-					partial = true
+					inventoryPartial = true
 				}
 				break
 			}
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Namespace+"/"+out[i].Name < out[j].Namespace+"/"+out[j].Name })
-	p, e := core.Paginate(ctx, s.rt, in.Pagination, in, out, partial)
+	p, e := core.Paginate(ctx, s.rt, in.Pagination, in, out, inventoryPartial)
 	res := core.Success(p)
 	res.Partial = p.Partial
 	for _, item := range p.Items {
@@ -753,13 +750,18 @@ func (s *service) logs(ctx context.Context, in logsInput) (core.Result[LogsResul
 		return core.Result[LogsResult]{}, kubeError(e)
 	}
 	defer func() { _ = stream.Close() }()
-	b, e := io.ReadAll(io.LimitReader(stream, (1<<20)+1))
+	// Logs are represented twice in an MCP response (structured JSON and text)
+	// and JSON escaping can expand every input byte. Keep a conservative raw
+	// cap so core's final wire-budget pass never has to silently rewrite this
+	// field and lose the Truncated signal.
+	const logsRawLimit = 64 << 10
+	b, e := io.ReadAll(io.LimitReader(stream, logsRawLimit+1))
 	if e != nil {
 		return core.Result[LogsResult]{}, e
 	}
-	truncated := len(b) > 1<<20
+	truncated := len(b) > logsRawLimit
 	if truncated {
-		b = b[:1<<20]
+		b = b[:logsRawLimit]
 	}
 	res := core.Success(LogsResult{in.Pod, opts.Container, strings.ToValidUTF8(string(b), "�"), truncated})
 	res.Partial = truncated
@@ -837,6 +839,9 @@ func (s *service) metrics(ctx context.Context, in metricsInput) (core.Result[cor
 	p, e := core.Paginate(ctx, s.rt, in.Pagination, in, out, partial)
 	res := core.Success(p)
 	res.Partial = p.Partial
+	if p.Partial {
+		res.Warnings = append(res.Warnings, core.Warning{Code: "inventory_truncated", Message: "Metrics exceed the collection budget; narrow the query"})
+	}
 	return res, e
 }
 

@@ -94,8 +94,11 @@ func (p *ARMProvider) GetNetwork(ctx context.Context, i NetworkInput, pg Paginat
 			return out, e
 		}
 		if selected(NetworkVNet) {
-			parts := strings.Split(id, "/")
-			vnet := strings.Join(parts[:len(parts)-2], "/")
+			resourceID, parseErr := arm.ParseResourceID(strings.TrimRight(id, "/"))
+			if parseErr != nil || resourceID.Parent == nil {
+				return out, core.Error("upstream_unavailable", "invalid subnet resource ID")
+			}
+			vnet := resourceID.Parent.String()
 			if e = add(vnet, NetworkVNet); e != nil {
 				return out, e
 			}

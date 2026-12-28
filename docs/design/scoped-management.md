@@ -109,6 +109,9 @@ restart counts, waiting reason/message, last termination reason/exit code, owner
 references and equality selectors. Zero replica/readiness counts are preserved.
 Truncated projections report `projection_partial`, envelope `partial`, and a warning;
 selectors requiring expressions are not presented as complete equality selectors.
+Projection limits never stop inventory pagination or skip later namespaces. Pod logs
+are capped at 64 KiB of raw data so both JSON representations fit the wire budget,
+including worst-case escaping; truncated logs report both `data.truncated` and `partial`.
 
 ### Mutation parameters
 
@@ -209,7 +212,10 @@ Supported profile kinds are `image`, `kubernetes/<Kind>`, `aks/cluster`,
 It is not a template language: no variable interpolation, free-form caller
 parameters, remote manifests or URL fetching occurs. The implementation overrides
 only explicit resource identity fields and the documented optional replicas.
-The fixed writable schemas validate nested required fields before dispatch. Fleet
+The fixed writable schemas validate nested required fields before dispatch. Azure
+creation profiles reject unknown fields rather than silently discarding operator
+typos. Existing resource reads used for GET-modify-PUT still discard server-owned
+fields when projecting the write payload. Fleet
 update-run profiles must select either an inline strategy or an updateStrategyId.
 Creation previews include the selected profile and a bounded summary of reviewed
 fields: Kubernetes replicas and regular/init container images; AKS location,
@@ -290,6 +296,11 @@ It records dispatch intent durably before sending the request. Replaying a UUID
 with the same operation, parameters and configuration binding returns its existing
 result; using the UUID for a different request fails with a conflict. Dry runs do
 not reserve the UUID, so a reviewed preview can be submitted using the same ID.
+Preview and real preparation validate the same summary bounds before dispatch.
+A rejected preflight or invalid plan returns an MCP tool error on the first call
+and saves a terminal `failed` record for real requests. Replaying its UUID returns
+that saved result without preparing or dispatching again; a successful status/replay
+query does not mean the mutation succeeded. Always inspect `data.status`.
 
 The ledger is limited to 1024 records. Succeeded/failed records are retained for
 24 hours; running and unknown records are not silently evicted. Deduplication is
@@ -315,6 +326,11 @@ cluster-scoped grant; adding an unrelated namespace does not invalidate them. Pr
 permission ceilings and grants to unrelated targets do not invalidate recovery.
 Changing a used template or rebinding the relevant target rejects replay and status
 access; the history listing omits records whose authority no longer matches.
+Gadget capture/start/stop records retain a conservative binding to the complete
+opted-in target policy, including its namespace allowlist. Changing that allowlist
+can invalidate Gadget history even when the changed namespace was unrelated to the
+capture. The narrower per-operation namespace behavior described above applies to
+Kubernetes resource operations; Gadget capture sessions themselves remain process-owned.
 
 On the first upgrade from full-configuration bindings, start with the original
 configuration unchanged. The locator preserves the original ledger directory and

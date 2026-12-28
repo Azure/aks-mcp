@@ -121,7 +121,10 @@ func (c *collector) Prepare(ctx context.Context, target core.ClusterTarget, spec
 			return nil, core.Error("invalid_target", "workload pod is on a different node")
 		}
 	}
-	pods, err := client.CoreV1().Pods(spec.RuntimeNamespace).List(ctx, metav1.ListOptions{LabelSelector: "k8s-app=gadget", FieldSelector: fieldSelector(spec, workloadNode), Limit: 5})
+	// Fetch a bounded superset: unready/terminating pods must not consume the
+	// small selection budget. The continuation guard still prevents silent loss.
+	const listCap int64 = 100
+	pods, err := client.CoreV1().Pods(spec.RuntimeNamespace).List(ctx, metav1.ListOptions{LabelSelector: "k8s-app=gadget", FieldSelector: fieldSelector(spec, workloadNode), Limit: listCap})
 	if err != nil {
 		return nil, core.SafeError(err)
 	}
@@ -147,7 +150,7 @@ func (c *collector) Prepare(ctx context.Context, target core.ClusterTarget, spec
 		return nil, core.Error("capability_unavailable", "Gadget runtime is not ready")
 	}
 	if len(selected) > 4 {
-		return nil, core.Error("budget_exceeded", "Gadget capture selects too many nodes")
+		return nil, core.Error("budget_exceeded", "Gadget capture selects more than four nodes; specify a pod or node")
 	}
 	return &capture{cfg: cfg, runtimeNamespace: spec.RuntimeNamespace, image: spec.Image, params: clone(spec.Params), duration: spec.Duration, pods: selected, dial: c.dial}, nil
 }

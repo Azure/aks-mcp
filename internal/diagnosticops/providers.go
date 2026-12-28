@@ -216,26 +216,13 @@ func telemetry(ctx context.Context, rt *core.Runtime, cred azcore.TokenCredentia
 	if e != nil {
 		return out, e
 	}
-	severity := 0
-	if i.MinimumSeverity != nil {
-		severity = *i.MinimumSeverity
-	}
-	q, e := fixedTelemetryQuery(i.Template, a.ResourceID, st.Format(time.RFC3339Nano), en.Format(time.RFC3339Nano), i.RoleName, i.OperationID, i.Success, severity)
+	q, e := fixedTelemetryQuery(i.Template, a.ResourceID, st.Format(time.RFC3339Nano), en.Format(time.RFC3339Nano), a.Roles, i.RoleName, i.OperationID, i.Success, i.MinimumSeverity)
 	if e != nil {
 		return out, core.Invalid("invalid telemetry filter")
 	}
-	roles := make([]string, 0, len(a.Roles))
-	for _, role := range a.Roles {
-		v, e := KQLLiteral(role)
-		if e != nil {
-			return out, core.Error("capability_unavailable", "configured application role is invalid")
-		}
-		roles = append(roles, v)
-	}
 	// App Insights appId scopes the query resource. Role scope is mandatory even
 	// when role_name is omitted and is applied before sorting and limiting.
-	marker := " | order by timestamp desc"
-	q = strings.Replace(q, marker, " | where cloud_RoleName in ("+strings.Join(roles, ",")+")"+marker, 1) + " | take " + strconv.Itoa(limit+1)
+	q += " | take " + strconv.Itoa(limit+1)
 	raw, e := armURL(a.ResourceID, "2020-02-02")
 	if e != nil {
 		return out, e
@@ -279,7 +266,8 @@ func telemetry(ctx context.Context, rt *core.Runtime, cred azcore.TokenCredentia
 		}
 		record.DurationMS, _ = r["duration"].(float64)
 		if n, ok := r["severityLevel"].(float64); ok {
-			record.Severity = int(n)
+			severity := int(n)
+			record.Severity = &severity
 		}
 		if i.OperationID != "" && record.OperationID != i.OperationID {
 			continue
@@ -287,8 +275,10 @@ func telemetry(ctx context.Context, rt *core.Runtime, cred azcore.TokenCredentia
 		if i.Success != nil && (record.Success == nil || *record.Success != *i.Success) {
 			continue
 		}
-		if i.Template == TelemetryTraces && record.Severity < severity {
-			continue
+		if i.Template == TelemetryTraces && i.MinimumSeverity != nil {
+			if record.Severity == nil || *record.Severity < *i.MinimumSeverity {
+				continue
+			}
 		}
 		out.Items = append(out.Items, record)
 	}

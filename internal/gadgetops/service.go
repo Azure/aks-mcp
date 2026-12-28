@@ -208,7 +208,15 @@ func (s *Service) captureMutation(ctx context.Context, operation string, in Capt
 		if err != nil {
 			return core.MutationPlan{}, err
 		}
-		return core.MutationPlan{Resource: target.ResourceID, ConcurrencyProtection: "process-owned session", Changes: []core.Change{{Field: "gadget", After: in.GadgetName}, {Field: "namespace", After: spec.Namespace}}}, nil
+		resource := target.ResourceID
+		if resource == "" {
+			resource = "cluster/" + in.Cluster
+		}
+		changes := []core.Change{{Field: "gadget", After: in.GadgetName}, {Field: "namespace", After: spec.Namespace}}
+		if spec.Node != "" && spec.Namespace == "" {
+			changes = []core.Change{{Field: "gadget", After: in.GadgetName}, {Field: "node", After: spec.Node}}
+		}
+		return core.MutationPlan{Resource: resource, ConcurrencyProtection: "process-owned session", Changes: changes}, nil
 	}
 	apply := func(ctx context.Context, _ core.MutationPlan) (core.MutationResult, string, error) {
 		x, err := s.startPrepared(ctx, in.Cluster, in.GadgetName, spec, limit, prepared)

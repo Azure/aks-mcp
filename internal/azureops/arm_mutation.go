@@ -56,7 +56,10 @@ func (p *ARMProvider) armRequest(ctx context.Context, method string, u *url.URL,
 	}
 	token, e := p.credential.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{"https://management.azure.com/.default"}})
 	if e != nil {
-		return ARMMutationResponse{}, nil, core.SafeError(e)
+		if ctx.Err() != nil {
+			return ARMMutationResponse{}, nil, ctx.Err()
+		}
+		return ARMMutationResponse{}, nil, core.Error("upstream_unauthorized", "Azure authentication failed")
 	}
 	var reader io.Reader
 	if body != nil {

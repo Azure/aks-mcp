@@ -2,14 +2,16 @@ package diagnosticops
 
 import (
 	"context"
-	"github.com/Azure/aks-mcp/internal/core"
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Azure/aks-mcp/internal/core"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 )
 
 type testCredential struct{}
@@ -35,12 +37,37 @@ func TestKQLLiteralEscapesAndRejectsControlCharacters(t *testing.T) {
 }
 
 func TestFixedTelemetryQueryBindsFilters(t *testing.T) {
-	q, err := fixedTelemetryQuery(TelemetryRequests, "/subscriptions/s/resourceGroups/g/providers/Microsoft.Insights/components/a", "2026-01-01T00:00:00Z", "2026-01-01T01:00:00Z", "web", "op", nil, 0)
+	q, err := fixedTelemetryQuery(TelemetryRequests, "/subscriptions/s/resourceGroups/g/providers/Microsoft.Insights/components/a", "2026-01-01T00:00:00Z", "2026-01-01T01:00:00Z", []string{"web"}, "web", "op", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if q == "" || !containsAll(q, "requests", `cloud_RoleName == "web"`, `operation_Id == "op"`) {
 		t.Fatalf("unsafe or incomplete query: %s", q)
+	}
+}
+
+func TestFixedTelemetryQueryKeepsOperationLiteralOutsideRoleScope(t *testing.T) {
+	operation := `x | order by timestamp desc" | project secret`
+	q, err := fixedTelemetryQuery(TelemetryRequests, "/subscriptions/s/resourceGroups/g/providers/Microsoft.Insights/components/a", "2026-01-01T00:00:00Z", "2026-01-01T01:00:00Z", []string{"web", `role"x`}, "web", operation, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(q, `cloud_RoleName in ("web","role\"x")`) || !strings.Contains(q, `operation_Id == "x | order by timestamp desc\" | project secret"`) {
+		t.Fatalf("query did not preserve literal filters: %s", q)
+	}
+	if strings.Count(q, `cloud_RoleName in`) != 1 {
+		t.Fatalf("role scope was injected into operation text: %s", q)
+	}
+}
+
+func TestTelemetrySeverityDistinguishesZeroFromUnknown(t *testing.T) {
+	zero := 0
+	data, err := json.Marshal([]TelemetryRecord{{Severity: &zero}, {}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != `[{"time":"0001-01-01T00:00:00Z","severity":0},{"time":"0001-01-01T00:00:00Z"}]` {
+		t.Fatalf("severity encoding = %s", data)
 	}
 }
 

@@ -215,6 +215,96 @@ func TestResourceListConsumesContinueAndCursorDoesNotRefetch(t *testing.T) {
 	}
 }
 
+func TestResourceListProjectionPartialDoesNotStopInventory(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var item string
+		switch r.URL.Path {
+		case "/api/v1/namespaces/one/pods":
+			if r.URL.Query().Get("continue") == "next" {
+				_, _ = w.Write([]byte(`{"kind":"PodList","items":[{"metadata":{"name":"mid","namespace":"one"}}]}`))
+			} else {
+				item = `{"metadata":{"name":"partial","namespace":"one"},"spec":{"selector":{"matchExpressions":[{"key":"tier","operator":"Exists"}]}}}`
+				_, _ = fmt.Fprintf(w, `{"kind":"PodList","metadata":{"continue":"next"},"items":[%s]}`, item)
+			}
+		case "/api/v1/namespaces/two/pods":
+			_, _ = w.Write([]byte(`{"kind":"PodList","items":[{"metadata":{"name":"later","namespace":"two"}}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer api.Close()
+	rt := testRuntime(t, api.URL, []string{"one", "two"}, false)
+	s, done := session(t, rt)
+	defer done()
+	r := call(t, s, "k8s_resources_list", map[string]any{"cluster": "prod", "kind": "pod", "namespaces": []any{"one", "two"}, "page_size": 10})
+	if r.IsError {
+		t.Fatal(toolText(r))
+	}
+	v := structured(t, r)
+	data := v["data"].(map[string]any)
+	items := data["items"].([]any)
+	if len(items) != 3 || items[0].(map[string]any)["name"] != "mid" || items[1].(map[string]any)["name"] != "partial" || items[2].(map[string]any)["name"] != "later" {
+		t.Fatalf("inventory lost across partial/continue: %s", mustJSON(items))
+	}
+	if strings.Contains(toolText(r), "inventory_truncated") {
+		t.Fatal("projection partial incorrectly reported inventory truncation")
+	}
+}
+
+func TestLogsWireBudgetAndTruncatedFlag(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/namespaces/allowed/pods/p":
+			_, _ = w.Write([]byte(`{"metadata":{"name":"p"},"spec":{"containers":[{"name":"main"}]}}`))
+		case "/api/v1/namespaces/allowed/pods/p/log":
+			_, _ = w.Write([]byte(strings.Repeat("\x00\n😀", 50000)))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer api.Close()
+	rt := testRuntime(t, api.URL, []string{"allowed"}, false)
+	s, done := session(t, rt)
+	defer done()
+	r := call(t, s, "k8s_pod_logs_get", map[string]any{"cluster": "prod", "namespace": "allowed", "pod": "p", "container": "main"})
+	if r.IsError {
+		t.Fatal(toolText(r))
+	}
+	wire, err := json.Marshal(r)
+	if err != nil || len(wire) > 1<<20 {
+		t.Fatalf("MCP wire exceeds budget: %d %v", len(wire), err)
+	}
+	v := structured(t, r)["data"].(map[string]any)
+	if v["truncated"] != true || !json.Valid([]byte(toolText(r))) {
+		t.Fatalf("log truncation/UTF-8 not reported: %v", v)
+	}
+}
+
+func TestMetricsBudgetReportsInventoryWarning(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/apis/metrics.k8s.io/") {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		items := make([]string, 1001)
+		for i := range items {
+			items[i] = fmt.Sprintf(`{"metadata":{"name":"p-%d","namespace":"allowed"}}`, i)
+		}
+		_, _ = fmt.Fprintf(w, `{"kind":"PodMetricsList","items":[%s]}`, strings.Join(items, ","))
+	}))
+	defer api.Close()
+	rt := testRuntime(t, api.URL, []string{"allowed"}, false)
+	s, done := session(t, rt)
+	defer done()
+	r := call(t, s, "k8s_metrics_get", map[string]any{"cluster": "prod", "resource": "pod", "namespace": "allowed", "page_size": 1000})
+	if r.IsError || !strings.Contains(toolText(r), "inventory_truncated") {
+		t.Fatalf("metrics truncation warning missing: error=%v text=%s", r.IsError, toolText(r))
+	}
+}
+
 func mustJSON(v any) []byte { b, _ := json.Marshal(v); return b }
 
 func TestKubernetesErrorMappingAndMetricsCapability(t *testing.T) {

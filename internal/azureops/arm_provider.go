@@ -13,6 +13,7 @@ import (
 	"github.com/Azure/aks-mcp/internal/core"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
 
@@ -63,8 +64,15 @@ func HubFromSettings(settings core.Settings) func(core.FleetTarget) (dynamic.Int
 			continue
 		}
 		cfg.Timeout = time.Duration(settings.TimeoutSeconds) * time.Second
-		cfg.WrapTransport = func(base http.RoundTripper) http.RoundTripper { return core.BudgetTransport{Base: base} }
-		client, e := dynamic.NewForConfig(cfg)
+		cfg.Wrap(func(base http.RoundTripper) http.RoundTripper { return core.BudgetTransport{Base: base} })
+		httpClient, e := rest.HTTPClientFor(cfg)
+		if e == nil {
+			httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		}
+		var client dynamic.Interface
+		if e == nil {
+			client, e = dynamic.NewForConfigAndClient(cfg, httpClient)
+		}
 		if e != nil {
 			errors[target.ResourceID+"\x00"+target.KubeContext] = core.Error("capability_unavailable", "Fleet hub client cannot be created")
 			continue
@@ -111,15 +119,20 @@ func (p *ARMProvider) ListConfiguredTargets(_ context.Context, i SubscriptionInp
 	if e := pg.Validate(); e != nil {
 		return Page[TargetSummary]{}, e
 	}
+	subscription := ""
 	if i.Subscription != "" {
-		if _, ok := p.subscriptions[i.Subscription]; !ok {
+		var ok bool
+		subscription, ok = p.subscriptions[i.Subscription]
+		if !ok {
 			return Page[TargetSummary]{}, core.Error("target_not_configured", "unknown subscription alias")
 		}
 	}
 	out := Page[TargetSummary]{Items: []TargetSummary{}}
 	for a, t := range p.clusters {
-		if i.Subscription != "" && p.subscriptions[i.Subscription] != t.SubscriptionID {
-			continue
+		if i.Subscription != "" {
+			if !strings.EqualFold(subscription, t.SubscriptionID) {
+				continue
+			}
 		}
 		out.Items = append(out.Items, TargetSummary{GadgetEnabled: t.Gadget != nil, AllowNodeObservation: t.Gadget != nil && t.Gadget.AllowNodeObservation, Alias: a, ResourceID: t.ResourceID, SubscriptionID: t.SubscriptionID, Name: t.Name, HasAzure: t.ResourceID != "", HasKubernetes: t.KubernetesMode() != "disabled", ConnectionMode: t.KubernetesMode(), Namespaces: slices.Clone(t.Namespaces), DefaultNamespace: t.DefaultNamespace, AllowClusterScoped: t.AllowClusterScoped, Applications: slices.Clone(p.applications[a])})
 	}

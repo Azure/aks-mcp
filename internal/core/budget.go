@@ -68,11 +68,13 @@ func (t BudgetTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	b := req.Context().Value(callKey{}).(*callState)
 	safeRead := req.Method == http.MethodGet || req.Method == http.MethodHead
-	// Azure Log Analytics uses POST for fixed read queries. PUT/PATCH/DELETE
+	// Only the two fixed Azure query actions use POST for reads. Unknown
+	// operations and other POST requests require a dispatch permit. PUT/PATCH/DELETE
 	// always require a durable dispatch permit, even under a readonly budget.
 	if req.Method == http.MethodPost {
 		op, known := Operations[b.operation]
-		safeRead = !known || op.Access == "readonly"
+		safeRead = known && op.Access == "readonly" &&
+			(b.operation == "aks_control_plane_logs_get" || b.operation == "aks_app_telemetry_get")
 	}
 	if !safeRead {
 		if e := takeMutationDispatch(req.Context()); e != nil {

@@ -133,7 +133,11 @@ func (s *service) handleScale(ctx context.Context, in ScaleInput) (core.Result[c
 		if e = checkCurrent(u, in.ResourceVersion, in.UID); e != nil {
 			return core.MutationPlan{}, e
 		}
-		return core.MutationPlan{Resource: d.kind + "/" + in.Name, Changes: []core.Change{{Field: "spec.replicas", Before: fmt.Sprint(number(u.Object, "spec", "replicas")), After: fmt.Sprint(in.Replicas)}}, ConcurrencyProtection: "resourceVersion", Private: in}, nil
+		before := number(u.Object, "spec", "replicas")
+		if _, ok, _ := unstructured.NestedInt64(u.Object, "spec", "replicas"); !ok {
+			before = 1
+		}
+		return core.MutationPlan{Resource: d.kind + "/" + in.Name, Changes: []core.Change{{Field: "spec.replicas", Before: fmt.Sprint(before), After: fmt.Sprint(in.Replicas)}}, ConcurrencyProtection: "resourceVersion", Private: in}, nil
 	}
 	apply := func(ctx context.Context, p core.MutationPlan) (core.MutationResult, string, error) {
 		v, e := s.scale(ctx, p.Private.(ScaleInput))

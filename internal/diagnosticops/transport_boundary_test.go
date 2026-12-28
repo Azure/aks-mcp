@@ -13,6 +13,32 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 )
 
+type canceledCredential struct{}
+
+func (canceledCredential) GetToken(ctx context.Context, _ policy.TokenRequestOptions) (azcore.AccessToken, error) {
+	return azcore.AccessToken{}, errors.New("token acquisition canceled")
+}
+
+func TestCredentialFailurePrefersContextCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, call := range []func() error{
+		func() error {
+			_, err := request(ctx, canceledCredential{}, http.MethodGet, "https://management.azure.com/subscriptions/s?api-version=1")
+			return err
+		},
+		func() error {
+			_, err := requestBody(ctx, canceledCredential{}, "api.loganalytics.io", "https://api.loganalytics.io", "/v1/query", nil)
+			return err
+		},
+	} {
+		err := call()
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("credential failure = %v, want context cancellation", err)
+		}
+	}
+}
+
 func TestProviderErrorsRetainSafeMetadataForReadAndQuery(t *testing.T) {
 	old := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = old })
@@ -23,13 +49,14 @@ func TestProviderErrorsRetainSafeMetadataForReadAndQuery(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusForbidden, Header: headers, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"AuthorizationFailed","message":"do-not-leak"}}`))}, nil
 	})
 	ctx := core.WithBudget(context.Background(), "test")
+	queryCtx := core.WithBudget(context.Background(), "aks_app_telemetry_get")
 	for _, call := range []func() error{
 		func() error {
 			_, err := request(ctx, testCredential{}, http.MethodGet, "https://management.azure.com/subscriptions/s/resourceGroups/g/providers/Microsoft.Insights/components/app?api-version=2020-02-02")
 			return err
 		},
 		func() error {
-			_, err := requestBody(ctx, testCredential{}, "api.loganalytics.io", "https://api.loganalytics.io", "/v1/query", map[string]any{"q": "x"})
+			_, err := requestBody(queryCtx, testCredential{}, "api.loganalytics.io", "https://api.loganalytics.io", "/v1/query", map[string]any{"q": "x"})
 			return err
 		},
 	} {
@@ -79,7 +106,7 @@ func TestQueryPathCannotChangeFixedOriginOrQuery(t *testing.T) {
 		}
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`))}, nil
 	})
-	ctx := core.WithBudget(context.Background(), "test")
+	ctx := core.WithBudget(context.Background(), "aks_app_telemetry_get")
 	if _, err := requestBody(ctx, testCredential{}, "api.loganalytics.io", "https://api.loganalytics.io", path, nil); err != nil {
 		t.Fatal(err)
 	}

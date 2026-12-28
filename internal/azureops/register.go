@@ -22,8 +22,21 @@ func cachedPage[T any](ctx context.Context, rt *core.Runtime, p Pagination, bind
 			return core.Result[Page[T]]{}, e
 		}
 	}
-	// Stable ordering before creating a snapshot cursor.
+	// Targets and Fleets are user-facing alias inventories and must retain their
+	// documented alias order. Other resources use stable JSON ordering.
 	sort.SliceStable(v.Items, func(i, j int) bool {
+		switch a := any(v.Items[i]).(type) {
+		case TargetSummary:
+			b, ok := any(v.Items[j]).(TargetSummary)
+			if ok {
+				return a.Alias < b.Alias
+			}
+		case FleetSummary:
+			b, ok := any(v.Items[j]).(FleetSummary)
+			if ok {
+				return a.Alias < b.Alias
+			}
+		}
 		a, _ := json.Marshal(v.Items[i])
 		b, _ := json.Marshal(v.Items[j])
 		return string(a) < string(b)
@@ -77,6 +90,9 @@ func RegisterWithProvider(s *mcp.Server, rt *core.Runtime, p Provider) error {
 				page.Items[j].EffectiveAccessLevel = rt.EffectiveAccessLevel(page.Items[j].Alias, false)
 				page.Items[j].Profiles = rt.ProfileSummaries(page.Items[j].Alias, false)
 				page.Items[j].GadgetEnabled = rt.Enabled("gadget") && page.Items[j].GadgetEnabled
+				if !page.Items[j].GadgetEnabled {
+					page.Items[j].AllowNodeObservation = false
+				}
 			}
 			return page, e
 		})

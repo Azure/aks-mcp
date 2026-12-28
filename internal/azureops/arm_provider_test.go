@@ -2,22 +2,28 @@ package azureops
 
 import (
 	"context"
+	"encoding/pem"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Azure/aks-mcp/internal/core"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
 type testCredential struct{}
@@ -48,6 +54,62 @@ func TestARMProviderUsesFixedGETAndBearer(t *testing.T) {
 	}
 	if v.Location != "eastus" || v.KubernetesVersion != "1.30" {
 		t.Fatalf("unexpected %#v", v)
+	}
+}
+
+func TestListConfiguredTargetsMatchesAliasExactlyAndGUIDCaseInsensitively(t *testing.T) {
+	p := NewARMProvider(map[string]core.ClusterTarget{
+		"prod": {SubscriptionID: "ABCDEF", Name: "prod"},
+		"Prod": {SubscriptionID: "other", Name: "Prod"},
+	}, nil, map[string]string{"Prod": "abcdef"}, testCredential{})
+	page, err := p.ListConfiguredTargets(context.Background(), SubscriptionInput{Subscription: "Prod"}, Pagination{})
+	if err != nil || len(page.Items) != 1 || page.Items[0].Alias != "prod" {
+		t.Fatalf("unexpected exact alias/GUID matching: %#v %v", page, err)
+	}
+	if _, err = p.ListConfiguredTargets(context.Background(), SubscriptionInput{Subscription: "prod"}, Pagination{}); err == nil {
+		t.Fatal("matched alias case-insensitively")
+	}
+}
+
+func TestConfiguredFleetHubRejectsRedirects(t *testing.T) {
+	var destinationCalls atomic.Int32
+	destination := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		destinationCalls.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer destination.Close()
+	var sourceCalls atomic.Int32
+	source := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sourceCalls.Add(1)
+		if r.Header.Get("Authorization") != "Bearer fixture-token" {
+			t.Error("configured hub identity lost")
+		}
+		http.Redirect(w, r, destination.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer source.Close()
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: source.Certificate().Raw})
+	ca = append(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: destination.Certificate().Raw})...)
+	config := clientcmdapi.Config{
+		Clusters:  map[string]*clientcmdapi.Cluster{"hub": {Server: source.URL, CertificateAuthorityData: ca}},
+		Contexts:  map[string]*clientcmdapi.Context{"hub": {Cluster: "hub", AuthInfo: "hub"}},
+		AuthInfos: map[string]*clientcmdapi.AuthInfo{"hub": {Token: "fixture-token"}},
+	}
+	path := filepath.Join(t.TempDir(), "kubeconfig")
+	if err := clientcmd.WriteToFile(config, path); err != nil {
+		t.Fatal(err)
+	}
+	target := core.FleetTarget{ResourceID: fleetID, KubeContext: "hub"}
+	resolve := HubFromSettings(core.Settings{Kubeconfig: path, TimeoutSeconds: 5, Fleets: map[string]core.FleetTarget{"f": target}})
+	client, err := resolve(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gvr := schema.GroupVersionResource{Group: "placement.kubernetes-fleet.io", Version: "v1beta1", Resource: "clusterresourceplacements"}
+	if _, err = client.Resource(gvr).List(context.Background(), metav1.ListOptions{}); err == nil || sourceCalls.Load() != 0 {
+		t.Fatal("Fleet hub bypassed budget", err)
+	}
+	if _, err = client.Resource(gvr).List(core.WithBudget(context.Background(), "aks_fleet_placements_list"), metav1.ListOptions{}); err == nil || sourceCalls.Load() != 1 || destinationCalls.Load() != 0 {
+		t.Fatalf("Fleet hub followed redirect: source=%d destination=%d err=%v", sourceCalls.Load(), destinationCalls.Load(), err)
 	}
 }
 
@@ -110,7 +172,7 @@ func TestNetworkAndComputeFollowRelatedResourcePaths(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/managedClusters/c"):
-			_, _ = w.Write([]byte(`{"properties":{"nodeResourceGroup":"MC_rg_c","agentPoolProfiles":[{"vnetSubnetID":"/subscriptions/s/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/v/subnets/s1"}]}}`))
+			_, _ = w.Write([]byte(`{"properties":{"nodeResourceGroup":"MC_rg_c","agentPoolProfiles":[{"vnetSubnetID":"/subscriptions/s/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/v/subnets/s1/"}]}}`))
 		case strings.Contains(r.URL.Path, "/virtualNetworks/v/subnets/s1"):
 			_, _ = w.Write([]byte(`{"id":"/subscriptions/s/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/v/subnets/s1","name":"s1","properties":{"networkSecurityGroup":{"id":"/subscriptions/s/resourceGroups/net/providers/Microsoft.Network/networkSecurityGroups/n"}}}`))
 		case strings.Contains(r.URL.Path, "/virtualMachineScaleSets") && strings.HasSuffix(r.URL.Path, "virtualMachineScaleSets"):

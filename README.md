@@ -246,9 +246,11 @@ ledger, stop old clients and start the new binary once with the original configu
 unchanged. This locates and conservatively migrates its ledger. If you edited the
 file first, restore its previous contents for that startup; old authority bindings
 cannot be safely guessed. Subsequent unrelated target/profile additions retain
-history. Old records conservatively retain their previously configured candidate
-profiles because their format did not record which one was used. New records bind
-only the profiles used by that operation.
+history. Kubernetes resource operations also survive unrelated namespace additions;
+Gadget records conservatively bind the complete opted-in target policy. Old records
+conservatively retain their previously configured candidate profiles because their
+format did not record which one was used. New records bind only the profiles used
+by that operation.
 
 Default ledger location stays stable as the canonical configuration file changes.
 Different files with identical initial configuration share the legacy-compatible

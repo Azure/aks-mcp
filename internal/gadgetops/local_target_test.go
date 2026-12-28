@@ -87,6 +87,43 @@ func TestLocalTargetSupportsGadgetCaptureAndStatus(t *testing.T) {
 	}
 }
 
+func TestLocalCapturePreviewReportsResourceAndScope(t *testing.T) {
+	for _, nodeScoped := range []bool{false, true} {
+		rt := localRuntime(t)
+		settings := rt.Settings()
+		target := settings.Clusters["local"]
+		target.AllowClusterScoped = true
+		target.Gadget.AllowNodeObservation = true
+		settings.Clusters["local"] = target
+		configured, err := core.NewRuntime(settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		collector := &fakeCollector{}
+		svc := NewService(configured, collector, nil)
+		in := newCapture()
+		in.Cluster, in.DryRun = "local", true
+		wantField, wantAfter := "namespace", "default"
+		if nodeScoped {
+			in.GadgetName, in.Node = "top_blockio", "node-a"
+			wantField, wantAfter = "node", "node-a"
+		}
+		result, err := svc.captureMutation(mutationContext("gadget_start"), "gadget_start", in)
+		_ = svc.Close()
+		_ = configured.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		mutation := result.Data.Mutation
+		if mutation.Resource != "cluster/local" || mutation.Status != "preview" || len(mutation.Changes) != 2 || mutation.Changes[1].Field != wantField || mutation.Changes[1].After != wantAfter {
+			t.Fatalf("preview lost local scope: %+v", mutation)
+		}
+		if len(collector.prepared) != 1 || collector.prepared[0].runs.Load() != 0 || collector.prepared[0].closed.Load() != 1 {
+			t.Fatal("preview ran or leaked capture")
+		}
+	}
+}
+
 func TestLocalTargetRejectsAzureExtensionActionsBeforeProvider(t *testing.T) {
 	rt := localRuntime(t)
 	provider := &countingExtensionProvider{}

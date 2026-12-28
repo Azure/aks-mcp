@@ -26,6 +26,9 @@ func request(ctx context.Context, cred azcore.TokenCredential, method, raw strin
 	}
 	tok, e := cred.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{"https://management.azure.com/.default"}})
 	if e != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		return nil, core.Error("upstream_unauthorized", "Azure authentication failed")
 	}
 	req, e := http.NewRequestWithContext(ctx, method, u.String(), nil)
@@ -65,6 +68,9 @@ func requestBody(ctx context.Context, cred azcore.TokenCredential, host, scope, 
 	}
 	tok, e := cred.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{scope + "/.default"}})
 	if e != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		return nil, core.Error("upstream_unauthorized", "Azure authentication failed")
 	}
 	b, e := json.Marshal(body)
