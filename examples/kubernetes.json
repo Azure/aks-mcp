@@ -1,0 +1,12 @@
+{
+  "enabled_components": ["kubernetes"],
+  "kubeconfig": "/absolute/path/to/kubeconfig",
+  "clusters": {
+    "local": {
+      "kube_context": "example",
+      "default_namespace": "default",
+      "namespaces": ["default"],
+      "allow_cluster_scoped": false
+    }
+  }
+}

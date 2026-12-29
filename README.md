@@ -1,859 +1,399 @@
 # AKS-MCP
 
-[![SafeSkill 92/100](https://img.shields.io/badge/SafeSkill-92%2F100_Verified%20Safe-brightgreen)](https://safeskill.dev/scan/azure-aks-mcp)
-The AKS-MCP is a Model Context Protocol (MCP) server that enables AI assistants
-to interact with Azure Kubernetes Service (AKS) clusters. It serves as a bridge
-between AI tools (like GitHub Copilot, Claude, and other MCP-compatible AI
-assistants) and AKS, translating natural language requests into AKS operations
-and returning the results in a format the AI tools can understand.
-
-It allows AI tools to:
-
-- Operate (CRUD) AKS resources
-- Retrieve details related to AKS clusters (VNets, Subnets, NSGs, Route Tables, etc.)
-- Manage Azure Fleet operations for multi-cluster scenarios
-
-## Supported Deployment Model and Security Considerations
-
-**AKS-MCP is designed to be run locally, by a single trusted user, as a bridge
-between that user's own AI assistant and their own Azure/AKS resources.** This
-is the only deployment model the project supports and hardens for.
-
-### The trust boundary
-
-AKS-MCP executes command-line tools — including `az`, `kubectl`, `helm`,
-`cilium`, and `hubble` — **using the identity of the process it runs as**. It
-does not perform per-caller authorization, and it does not attempt to sandbox
-the commands it runs. Therefore:
-
-> **Anyone who can invoke AKS-MCP tools effectively has the full Azure and
-> Kubernetes privileges of the identity AKS-MCP is running under.**
-
-This includes the ability to obtain reusable credentials. For example, in
-`readwrite` or `admin` mode a caller can reach Azure Resource Manager and AKS
-with the server identity's full authority, and `kubectl` or `helm` can be used
-to read Secrets, mint service account tokens, or deploy arbitrary workloads
-into the cluster. This is an inherent consequence of exposing a CLI execution
-surface — it is not prevented by `--access-level`.
-
-Specific credential-returning Azure CLI commands (such as
-`az account get-access-token` and `az aks get-credentials`) are rejected by an
-explicit denylist. That denylist reduces accidental exposure — it is **not** a
-security boundary, it does not cover the `kubectl`, `helm`, `cilium`, or
-`hubble` surfaces, and it must not be relied upon to contain an untrusted
-caller.
-
-**Treat the ability to call AKS-MCP as equivalent to handing over a shell that
-is already logged in as the server identity.**
-
-### Network exposure and local authority
-
-Removing HTTP/SSE transports and the official remote deployment artifacts
-removes the supported network-reachable service and its remote-caller threat
-model. In the supported configuration, AKS-MCP has no listener that accepts
-requests from the network.
-
-This does **not** make the local MCP client, its prompts, or `--access-level`
-an authorization boundary. A person or process that controls the local client,
-its server configuration, or AKS-MCP can normally run the same CLI commands
-under the same identity without AKS-MCP. Protecting the workstation, client
-configuration, and local credentials remains the operator's responsibility.
-
-The `call_az` tool does not support `az rest`, including GET requests to Azure
-URLs. This restriction is enforced by the `azure-api-mcp` dependency in every
-access mode and cannot be overridden by security policies or read-only patterns.
-Use resource-specific commands such as `az aks show` or `az resource show` instead.
-
-### What `--access-level` is and is not
-
-`--access-level` (`readonly` / `readwrite` / `admin`) is a **guardrail to reduce
-accidental damage** from an AI assistant that misinterprets a request. It is
-**not** a security boundary against a deliberately malicious caller, and it must
-not be relied upon to contain an untrusted party. Do not expose AKS-MCP to
-callers you would not grant the underlying Azure/Kubernetes credentials to
-directly.
-
-### Recommended (supported) setup
-
-- Run as a local subprocess, launched on demand by your local MCP client.
-- Authenticate with your own developer identity via `az login`.
-- Grant the identity only the Azure/Kubernetes permissions you actually need.
-
-### Unsupported deployment models
-
-AKS-MCP supports only stdio and must be launched as a local subprocess by an
-MCP client. Do not expose it through HTTP, SSE, a container service, Helm,
-Kubernetes, a proxy, or a gateway. Any third-party bridge is outside the
-project's security and support boundary.
-
-## How it works
-
-AKS-MCP connects to Azure using the Azure SDK and provides a set of tools that
-AI assistants can use to interact with AKS resources. It leverages the Model
-Context Protocol (MCP) to facilitate this communication, enabling AI tools to
-make API calls to Azure and interpret the responses.
-
-## Azure CLI Authentication
-
-AKS-MCP uses Azure CLI (az) for AKS operations. Azure CLI authentication is attempted in this order:
-
-1. Service Principal (client secret): When `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID` environment variables are present, a service principal login is performed using the following command: `az login --service-principal -u CLIENT_ID -p CLIENT_SECRET --tenant TENANT_ID`
-
-1. Workload Identity (federated token): When `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_FEDERATED_TOKEN_FILE` environment variables are present, a federated token login is performed using the following command: `az login --service-principal -u CLIENT_ID --tenant TENANT_ID --federated-token TOKEN`
-
-1. User-assigned Managed Identity (managed identity client ID): When only `AZURE_CLIENT_ID` environment variable is present, a user-assigned managed identity login is performed using the following command: `az login --identity -u CLIENT_ID`
-
-1. System-assigned Managed Identity: When `AZURE_MANAGED_IDENTITY` is set to `system`, a system-assigned managed identity login is performed using the following command: `az login --identity`
-
-1. Existing Login: When none of the above environment variables are set, AKS-MCP assumes you have already authenticated (for example, via `az login`) and uses the existing session.
-
-Optional subscription selection:
-
-- If `AZURE_SUBSCRIPTION_ID` is set, AKS-MCP will run `az account set --subscription SUBSCRIPTION_ID` after login.
-
-Notes and security:
-
-- The federated token file must be exactly `/var/run/secrets/azure/tokens/azure-identity-token` and is strictly validated; other paths are rejected.
-- After each login, AKS-MCP verifies authentication with `az account show --query id -o tsv`.
-- Ensure the Azure CLI is installed and on PATH.
-
-Environment variables used:
-
-- `AZURE_TENANT_ID`
-- `AZURE_CLIENT_ID`
-- `AZURE_CLIENT_SECRET`
-- `AZURE_FEDERATED_TOKEN_FILE`
-- `AZURE_SUBSCRIPTION_ID`
-- `AZURE_MANAGED_IDENTITY` (set to `system` to opt into system-assigned managed identity)
-
-## Available Tools
-
-The AKS-MCP server provides consolidated tools for interacting with AKS
-clusters. By default, the server uses **unified tools** (`call_az` for Azure operations and `call_kubectl` for Kubernetes operations) which provide a more flexible interface. For backward compatibility, you can enable **legacy specialized tools** by setting the environment variable `USE_LEGACY_TOOLS=true`.
-
-Some tools will require read-write or admin permissions to run debugging pods on your cluster. To enable read-write or admin permissions for the AKS-MCP server, add the **access level** parameter to your MCP configuration file:
-
-1. Navigate to your **mcp.json** file, or go to MCP: List Servers -> AKS-MCP -> Show Configuration Details in the **Command Palette** (For VSCode; `Ctrl+Shift+P` on Windows/Linux or `Cmd+Shift+P` on macOS).
-2. In the "args" section of AKS-MCP, add the following parameters: "--access-level", "readwrite" / "admin"
-
-For example:
-```
-"args": [
-  "--access-level",
-  "readwrite"
-]
-```
-
-These tools have been designed to provide comprehensive functionality
-through unified interfaces:
-
-<details>
-<summary>Azure CLI Operations (Unified Tool)</summary>
-
-**Tool:** `call_az` *(default, available when `USE_LEGACY_TOOLS` is not set or set to `false`)*
-
-Unified tool for executing Azure CLI commands directly. This tool provides a flexible interface to run any Azure CLI command.
-
-**Parameters:**
-- `cli_command`: The complete Azure CLI command to execute (e.g., `az aks list --resource-group myRG`, `az vm list --subscription <sub-id>`)
-- `timeout`: Optional timeout in seconds (default: 120)
-
-**Example Usage:**
-```json
-{
-  "cli_command": "az aks list --resource-group myResourceGroup --output json"
-}
-```
-
-**Access Control:**
-- **readonly**: Only read operations are allowed
-- **readwrite/admin**: Both read and write operations are allowed
-
-**Important:** Commands must be simple Azure CLI invocations without shell features like pipes (|), redirects (>, <), command substitution, or semicolons (;).
-
-</details>
-
-<details>
-<summary>AKS Cluster Management (Legacy Tool)</summary>
-
-**Tool:** `az_aks_operations` *(available when `USE_LEGACY_TOOLS=true`)*
-
-Unified tool for managing Azure Kubernetes Service (AKS) clusters and related operations.
-
-**Available Operations:**
-
-- **Read-Only** (all access levels):
-  - `show`: Show cluster details
-  - `list`: List clusters in subscription/resource group
-  - `get-versions`: Get available Kubernetes versions
-  - `check-network`: Perform outbound network connectivity check
-  - `nodepool-list`: List node pools in cluster
-  - `nodepool-show`: Show node pool details
-  - `account-list`: List Azure subscriptions
-
-- **Read-Write** (`readwrite`/`admin` access levels):
-  - `create`: Create new cluster
-  - `delete`: Delete cluster
-  - `scale`: Scale cluster node count
-  - `start`: Start a stopped cluster
-  - `stop`: Stop a running cluster
-  - `update`: Update cluster configuration
-  - `upgrade`: Upgrade Kubernetes version
-  - `nodepool-add`: Add node pool to cluster
-  - `nodepool-delete`: Delete node pool
-  - `nodepool-scale`: Scale node pool
-  - `nodepool-upgrade`: Upgrade node pool
-  - `account-set`: Set active subscription
-  - `login`: Azure authentication
-
-- **Admin-Only** (`admin` access level):
-  - `get-credentials`: Get cluster credentials for kubectl access
-
-</details>
-
-<details>
-<summary>Network Resource Management</summary>
-
-**Tool:** `aks_network_resources`
-
-Unified tool for getting Azure network resource information used by AKS clusters.
-
-**Available Resource Types:**
-
-- `all`: Get information about all network resources
-- `vnet`: Virtual Network information
-- `subnet`: Subnet information
-- `nsg`: Network Security Group information
-- `route_table`: Route Table information
-- `load_balancer`: Load Balancer information
-- `private_endpoint`: Private endpoint information
-
-</details>
-
-<details>
-<summary>Monitoring and Diagnostics</summary>
-
-**Tool:** `aks_monitoring`
-
-Unified tool for Azure monitoring and diagnostics operations for AKS clusters.
-
-**Available Operations:**
-
-- `metrics`: List metric values for resources
-- `resource_health`: Retrieve resource health events for AKS clusters
-- `app_insights`: Execute KQL queries against Application Insights telemetry data
-- `diagnostics`: Check if AKS cluster has diagnostic settings configured
-- `control_plane_logs`: Query AKS control plane logs with safety constraints
-  and time range validation
-
-</details>
-
-<details>
-<summary>Compute Resources</summary>
-
-**Tool:** `get_aks_vmss_info`
-
-- Get detailed VMSS configuration for node pools in the AKS cluster
-
-**Tool:** `collect_aks_node_logs`
-
-Collect system logs from AKS VMSS nodes for debugging and troubleshooting.
-
-**Parameters:**
-- `aks_resource_id`: AKS cluster resource ID
-- `vmss_name`: VMSS name (obtain from `get_aks_vmss_info` or `kubectl get nodes`)
-- `instance_id`: VMSS instance ID
-- `log_type`: Type of logs to collect (`kubelet`, `containerd`, `kernel`, `syslog`)
-- `lines`: Number of recent log lines to return (default: 500, max: 2000)
-- `since`: Time range for logs (e.g., `1h`, `30m`, `2d`) - takes precedence over `lines`
-- `level`: Log level filter (`ERROR`, `WARN`, `INFO`)
-- `filter`: Filter logs by keyword (case-insensitive text match)
-
-**Example Usage:**
-```json
-{
-  "aks_resource_id": "/subscriptions/.../managedClusters/myAKS",
-  "vmss_name": "aks-nodepool1-12345678-vmss",
-  "instance_id": "0",
-  "log_type": "kubelet",
-  "since": "1h",
-  "level": "ERROR",
-  "filter": "ImagePullBackOff"
-}
-```
-
-**Limitations:**
-- Only supports Linux VMSS nodes (Windows nodes and standalone VMs are not supported yet)
-- Only one run command can execute at a time per VMSS instance
-
-**Tool:** `az_compute_operations`
-
-Unified tool for managing Azure Virtual Machines (VMs) and Virtual Machine Scale Sets (VMSS) used by AKS.
-
-**Available Operations:**
-
-- `show`: Get details of a VM/VMSS
-- `list`: List VMs/VMSS in subscription or resource group
-- `get-instance-view`: Get runtime status
-- `start`: Start VM
-- `stop`: Stop VM
-- `restart`: Restart VM/VMSS instances
-- `reimage`: Reimage VMSS instances (VM not supported for reimage)
-
-**Resource Types:** `vm` (single virtual machines), `vmss` (virtual machine scale sets)
-
-</details>
-
-<details>
-<summary>Fleet Management</summary>
-
-**Tool:** `az_fleet`
-
-Comprehensive Azure Fleet management for multi-cluster scenarios.
-
-**Available Operations:**
-
-- **Fleet Operations**: list, show, create, update, delete, get-credentials
-- **Member Operations**: list, show, create, update, delete
-- **Update Run Operations**: list, show, create, start, stop, delete
-- **Update Strategy Operations**: list, show, create, delete
-- **ClusterResourcePlacement Operations**: list, show, get, create, delete
-
-Supports both Azure Fleet management and Kubernetes ClusterResourcePlacement
-CRD operations.
-
-</details>
-
-<details>
-<summary>Diagnostic Detectors</summary>
-
-**Tool:** `aks_detector`
-
-Unified tool for executing AKS diagnostic detector operations.
-
-**Available Operations:**
-
-- `list`: List all available AKS cluster detectors
-- `run`: Run a specific AKS diagnostic detector
-- `run_by_category`: Run all detectors in a specific category
-
-**Parameters:**
-
-- `operation` (required): Operation to perform (`list`, `run`, or `run_by_category`)
-- `aks_resource_id` (required): AKS cluster resource ID
-- `detector_name` (required for `run` operation): Name of the detector to run
-- `category` (required for `run_by_category` operation): Detector category
-- `start_time` (required for `run` and `run_by_category` operations): Start time in UTC ISO format (within last 30 days)
-- `end_time` (required for `run` and `run_by_category` operations): End time in UTC ISO format (within last 30 days, max 24h from start)
-
-**Available Categories:**
-
-- Best Practices
-- Cluster and Control Plane Availability and Performance
-- Connectivity Issues
-- Create, Upgrade, Delete and Scale
-- Deprecations
-- Identity and Security
-- Node Health
-- Storage
-
-**Example Usage:**
-
-```json
-{
-  "operation": "list",
-  "aks_resource_id": "/subscriptions/xxx/resourceGroups/xxx/providers/Microsoft.ContainerService/managedClusters/xxx"
-}
-```
-
-```json
-{
-  "operation": "run",
-  "aks_resource_id": "/subscriptions/xxx/resourceGroups/xxx/providers/Microsoft.ContainerService/managedClusters/xxx",
-  "detector_name": "node-health-detector",
-  "start_time": "2025-01-15T10:00:00Z",
-  "end_time": "2025-01-15T12:00:00Z"
-}
-```
-
-</details>
-
-<details>
-<summary>Azure Advisor</summary>
-
-**Tool:** `aks_advisor_recommendation`
-
-Retrieve and manage Azure Advisor recommendations for AKS clusters.
-
-**Available Operations:**
-
-- `list`: List recommendations with filtering options
-- `report`: Generate recommendation reports
-- **Filter Options**: resource_group, cluster_names, category (Cost,
-  HighAvailability, Performance, Security), severity (High, Medium, Low)
-
-</details>
-
-<details>
-<summary>Kubernetes Operations</summary>
-
-*Note: All Kubernetes tools (kubectl, helm, cilium, hubble) are enabled by default. Use `--enabled-components` to selectively enable specific components.*
-
-### Unified kubectl Tool (Default)
-
-**Tool:** `call_kubectl` *(default, available when `USE_LEGACY_TOOLS` is not set or set to `false`)*
-
-Unified tool for executing kubectl commands directly. This tool provides a flexible interface to run any `kubectl` command with full argument support.
-
-**Parameters:**
-- `args`: The kubectl command arguments (e.g., `get pods`, `describe node mynode`, `apply -f deployment.yaml`)
-
-**Example Usage:**
-```json
-{
-  "args": "get pods -n kube-system -o wide"
-}
-```
-
-**Access Control:** Operations are restricted based on the configured access level:
-- **readonly**: Only read operations (get, describe, logs, etc.) are allowed
-- **readwrite/admin**: All operations including mutating commands (create, delete, apply, etc.)
-
-### Legacy kubectl Tools (Specialized)
-
-**Available when `USE_LEGACY_TOOLS=true`:**
-
-- **Read-Only** (all access levels):
-  - `kubectl_resources`: View resources (get, describe) - filtered to read-only operations in readonly mode
-  - `kubectl_diagnostics`: Debug and diagnose (logs, events, top, exec, cp)
-  - `kubectl_cluster`: Cluster information (cluster-info, api-resources, api-versions, explain)
-  - `kubectl_config`: Configuration management (diff, auth, config) - filtered to read-only operations in readonly mode
-
-- **Read-Write/Admin** (`readwrite`/`admin` access levels):
-  - `kubectl_resources`: Full resource management (get, describe, create, delete, apply, patch, replace, cordon, uncordon, drain, taint)
-  - `kubectl_workloads`: Workload lifecycle (run, expose, scale, autoscale, rollout)
-  - `kubectl_metadata`: Metadata management (label, annotate, set)
-  - `kubectl_config`: Full configuration management (diff, auth, certificate, config)
-
-### Helm
-
-**Tool:** `call_helm`
-
-Helm package manager for Kubernetes.
-
-### Cilium
-
-**Tool:** `call_cilium`
-
-Cilium CLI for eBPF-based networking and security.
-
-### Hubble
-
-**Tool:** `call_hubble`
-
-Hubble network observability for Cilium.
-
-</details>
-
-<details>
-<summary>Real-time Observability</summary>
-
-**Tool:** `inspektor_gadget_observability`
-
-Real-time observability tool for Azure Kubernetes Service (AKS) clusters using
-eBPF.
-
-**Available Actions:**
-
-- `deploy`: Deploy Inspektor Gadget to the cluster (via the AKS cluster extension)
-- `undeploy`: Remove the Inspektor Gadget cluster extension from the cluster
-- `is_deployed`: Check deployment status
-- `run`: Run one-shot gadgets
-- `start`: Start continuous gadgets
-- `stop`: Stop running gadgets
-- `get_results`: Retrieve gadget results
-- `list_gadgets`: List available gadgets
-
-**Available Gadgets:**
-
-- `observe_dns`: Monitor DNS requests and responses
-- `observe_tcp`: Monitor TCP connections
-- `observe_file_open`: Monitor file system operations
-- `observe_process_execution`: Monitor process execution
-- `observe_signal`: Monitor signal delivery
-- `observe_system_calls`: Monitor system calls
-- `top_file`: Top files by I/O operations
-- `top_tcp`: Top TCP connections by traffic
-- `tcpdump`: Capture network packets
-
-</details>
-
-## How to install
-
-### Prerequisites
-
-1. Set up [Azure CLI](https://docs.microsoft.com/en-us/cli/azure/install-azure-cli) and authenticate:
-
-   ```bash
-   az login
-   ```
-
-### VS Code with GitHub Copilot (Recommended)
-
-<details>
-<summary> One-Click Installation with the AKS Extension </summary>
-
-The easiest way to get started with AKS-MCP is through the **Azure Kubernetes Service Extension for VS Code**.
-
-#### Step 1: Install the AKS Extension
-
-1. Open VS Code and go to Extensions (`Ctrl+Shift+X` on Windows/Linux or `Cmd+Shift+X` on macOS).
-1. Search for [Azure Kubernetes Service](https://marketplace.visualstudio.com/items?itemName=ms-kubernetes-tools.vscode-aks-tools).
-1. Install the official Microsoft AKS extension.
-
-#### Step 2: Launch the AKS-MCP Server
-
-1. Open the **Command Palette** (`Ctrl+Shift+P` on Windows/Linux or `Cmd+Shift+P` on macOS).
-2. Search and run: **AKS: Setup AKS MCP Server**.
-
-Upon successful installation, the server will now be visible in **MCP: List Servers** (via Command Palette). From there, you can start the MCP server or view its status.
-
-#### Step 3: Start Using AKS-MCP
-
-Once started, the MCP server will appear in the **Copilot Chat: Configure Tools** dropdown under `MCP Server: AKS MCP`, ready to enhance contextual prompts based on your AKS environment. By default, all AKS-MCP server tools are enabled. You can review the list of available tools and disable any that are not required for your specific scenario.
-
-Try a prompt like *"List all my AKS clusters"*, which will start using tools from the AKS-MCP server.
-
-#### WSL Configuration
-
-The MCP configuration differs depending on whether VS Code is running on Windows or inside WSL:
-
-**🪟 Windows Host (VS Code on Windows)**: Use `"command": "wsl"` to invoke the WSL binary from Windows:
+AKS-MCP provides bounded AKS diagnostics and scoped management to a local MCP client. It uses
+Azure APIs and Kubernetes client-go directly rather than accepting CLI commands.
+
+## Configure and run
+
+Use a released `aks-mcp` binary when available. When building from source, use Go
+1.27.5 or a newer supported patch release and run `go build -o aks-mcp ./cmd/aks-mcp`.
+Choose one of the configuration paths below. Every target and write profile is trusted
+startup configuration; the server never discovers arbitrary subscriptions or registers
+targets dynamically.
 
 ```json
 {
   "servers": {
     "aks-mcp": {
       "type": "stdio",
-      "command": "wsl",
-      "args": [
-        "--",
-        "/home/you/.vs-kubernetes/tools/aks-mcp/aks-mcp"
-      ]
+      "command": "/absolute/path/to/aks-mcp",
+      "args": ["--config", "/absolute/path/to/diagnostics.json"]
     }
   }
 }
 ```
 
-**🐧 Remote-WSL (VS Code running inside WSL)**: Call the binary directly or use a shell wrapper:
+Azure authentication uses the Azure SDK credential chain, initialized only when
+an operation needs an Azure token, including an existing local `az login` when
+configured. Without a `kube_context`, Kubernetes connects on demand
+to the configured AKS resource using the same Azure identity. The server reads AKS
+user connection information into memory; it never returns credentials to the model,
+writes kubeconfig, executes returned plugins, or falls back to admin credentials.
+Managed Microsoft Entra clusters use Azure identity tokens; non-Entra clusters use
+embedded user certificates. The process needs cluster read/user-credential access,
+Kubernetes data-plane permissions, and network access to the API server.
 
-```json
-{
-  "servers": {
-    "aks-mcp": {
-      "type": "stdio",
-      "command": "bash",
-      "args": [
-        "-c",
-        "/home/you/.vs-kubernetes/tools/aks-mcp/aks-mcp"
-      ]
-    }
-  }
-}
+An explicit `kube_context` instead selects the operator's trusted local kubeconfig;
+the optional top-level `kubeconfig` sets its path. Local exec credential plugins
+remain trusted operator configuration. This mode never falls back to Azure if the
+context is unavailable. Set a target's `kubernetes_connection` to `disabled` to
+permit Azure management only. The service does not log in or change accounts/contexts.
+
+For VS Code, put the entry above in `.vscode/mcp.json` (this is VS Code's MCP
+configuration format). Codex uses a TOML entry instead:
+
+```toml
+[mcp_servers.aks-mcp]
+command = "/absolute/path/to/aks-mcp"
+args = ["--config", "/absolute/path/to/diagnostics.json"]
 ```
 
+The command is always local stdio. Supported startup flags are `--config`,
+`--enabled-components`, `--access-level`, `--timeout`, `--allow-namespaces`,
+`--default-aks-resource-id`, `--transport stdio`, `--log-level`, `--otlp-endpoint`,
+`--help`, and `--version`; there is no HTTP server or shell command mode.
+`--enabled-components` accepts `aks`, `kubernetes`, `monitor`, `advisor`, `detectors`,
+`fleet`, and `gadget`. Explicit CLI values override JSON `enabled_components`;
+an explicitly empty CLI value enables all seven. Without a CLI selection, omitted
+or empty JSON `enabled_components` also enables all seven. `USE_LEGACY_TOOLS` is
+silently ignored, including `true`, `false`, and an empty value.
 
-**🔧 Troubleshooting ENOENT Errors**
+### Zero-configuration local startup
 
-If you see "spawn ENOENT" errors, verify your VS Code environment:
-- **Windows host**: Check if the WSL binary path is correct and accessible via `wsl -- ls /path/to/aks-mcp`
-- **Remote-WSL**: Do NOT use `"command": "wsl"` - use direct paths or bash wrapper as shown above
-</details>
-
-> **💡 Benefits**: The AKS extension handles binary downloads, updates, and configuration automatically, ensuring you always have the latest version with optimal settings.
-
-
-### Alternative Installation Methods
-
-<details>
-<summary>Manual Binary Installation</summary>
-
-#### Step 1: Download the Binary
-
-Choose your platform and download the latest AKS-MCP binary:
-
-| Platform | Architecture | Download Link |
-|----------|-------------|---------------|
-| **Windows** | AMD64 | [📥 aks-mcp-windows-amd64.exe](https://github.com/Azure/aks-mcp/releases/latest/download/aks-mcp-windows-amd64.exe) |
-| | ARM64 | [📥 aks-mcp-windows-arm64.exe](https://github.com/Azure/aks-mcp/releases/latest/download/aks-mcp-windows-arm64.exe) |
-| **macOS** | Intel (AMD64) | [📥 aks-mcp-darwin-amd64](https://github.com/Azure/aks-mcp/releases/latest/download/aks-mcp-darwin-amd64) |
-| | Apple Silicon (ARM64) | [📥 aks-mcp-darwin-arm64](https://github.com/Azure/aks-mcp/releases/latest/download/aks-mcp-darwin-arm64) |
-| **Linux** | AMD64 | [📥 aks-mcp-linux-amd64](https://github.com/Azure/aks-mcp/releases/latest/download/aks-mcp-linux-amd64) |
-| | ARM64 | [📥 aks-mcp-linux-arm64](https://github.com/Azure/aks-mcp/releases/latest/download/aks-mcp-linux-arm64) |
-
-#### Step 2: Configure VS Code
-
-After downloading, create a `.vscode/mcp.json` file in your workspace root with the path to your downloaded binary.
-
-##### Option A: Automated Setup Script
-
-For quick setup, you can use these one-liner scripts that download the binary
-and create the configuration:
-
-*Windows (PowerShell):*
-
-```powershell
-# Download binary and create VS Code configuration
-mkdir -p .vscode ; Invoke-WebRequest -Uri "https://github.com/Azure/aks-mcp/releases/latest/download/aks-mcp-windows-amd64.exe" -OutFile "aks-mcp.exe" ; @{servers=@{"aks-mcp-server"=@{type="stdio";command="$PWD\aks-mcp.exe";args=@()}}} | ConvertTo-Json -Depth 3 | Out-File ".vscode/mcp.json" -Encoding UTF8
-```
-
-*macOS/Linux (Bash):*
-
-```bash
-# Download binary and create VS Code configuration
-mkdir -p .vscode && curl -sL https://github.com/Azure/aks-mcp/releases/latest/download/aks-mcp-linux-amd64 -o aks-mcp && chmod +x aks-mcp && echo '{"servers":{"aks-mcp-server":{"type":"stdio","command":"'$PWD'/aks-mcp","args":[]}}}' > .vscode/mcp.json
-```
-
-##### Option B: Manual Configuration
-
-> **✨ Simple Setup**: Download the binary for your platform, then use the manual configuration below to set up the MCP server in VS Code.
-
-#### Manual VS Code Configuration
-
-You can configure the AKS-MCP server in two ways:
-
-**1. Workspace-specific configuration** (recommended for project-specific usage):
-
-Create a `.vscode/mcp.json` file in your workspace with the path to your downloaded binary:
-
-```json
-{
-  "servers": {
-    "aks-mcp-server": {
-      "type": "stdio",
-      "command": "<enter the file path>",
-      "args": []
-    }
-  }
-}
-```
-
-**2. User-level configuration** (persistent across all workspaces):
-
-For a persistent configuration that works across all your VS Code workspaces, add the MCP server to your VS Code user settings:
-
-1. Open VS Code Settings (Ctrl+, or Cmd+,)
-2. Search for "mcp" in the settings
-3. Add the following to your User Settings JSON:
-
-```json
-{
-  "github.copilot.chat.mcp.servers": {
-    "aks-mcp-server": {
-      "type": "stdio",
-      "command": "<enter the file path>",
-      "args": []
-    }
-  }
-}
-```
-
-#### Step 3: Load the AKS-MCP server tools to Github Copilot
-
-1. If running on an older version of VS Code: restart VS Code i.e. close and
-   reopen VS Code to load the new MCP server configuration.
-2. Open GitHub Copilot in VS Code and [switch to Agent mode](https://code.visualstudio.com/docs/copilot/chat/chat-agent-mode)
-3. Click the **Tools** button or run /list in the Github Copilot window to see the list of available tools
-4. You should see the AKS-MCP tools in the list
-5. Try a prompt like: *"List all my AKS clusters in subscription xxx"*
-6. The agent will automatically use AKS-MCP tools to complete your request
-
-> **💡 Tip**: If you don't see the AKS-MCP tools after restarting, check the VS Code output panel for any MCP server connection errors and verify your binary path in `.vscode/mcp.json`.
-
-**Note**: Ensure you have authenticated with Azure CLI (`az login`) for the server to access your Azure resources.
-
-</details>
-
-### Other MCP-Compatible Clients
-
-<details>
-<summary>Custom Client Installation</summary>
-
-For other MCP-compatible AI clients like [Claude Desktop](https://claude.ai/) or [GitHub Copilot CLI](https://docs.github.com/en/copilot/concepts/agents/about-copilot-cli), configure the server in your MCP configuration:
-
-```json
-{
-  "mcpServers": {
-    "aks": {
-      "command": "<path of binary aks-mcp>",
-      "args": []
-    }
-  }
-}
-```
-
-### 🤖 Custom MCP Client Installation
-
-You can configure any MCP-compatible client to use the AKS-MCP server by running the binary directly:
-
-```bash
-# Run the server directly
-./aks-mcp
-```
-
-### 🔧 Manual Binary Installation
-
-For direct binary usage without package managers:
-
-1. Download the latest release from the [releases page](https://github.com/Azure/aks-mcp/releases)
-2. Extract the binary to your preferred location
-3. Make it executable (on Unix systems):
-   ```bash
-   chmod +x aks-mcp
-   ```
-4. Configure your MCP client to use the binary path
-
-</details>
-
-### Options
-
-Command line arguments:
+Omit `--config` for a local cluster. When `kubernetes` or `gadget` is enabled, the
+server loads the trusted `KUBECONFIG` (or the client-go default path) and pins its
+current context at startup. With neither component selected, it does not load the
+local context. The local target
+uses the stable alias `default`; an empty `--allow-namespaces` means all namespaces,
+and the flag also accepts lists or anchored regular expressions. This target is
+cluster-scoped so node reads remain available; access level still limits writes.
 
 ```sh
-Usage of ./aks-mcp:
-      --access-level string       Access level (readonly, readwrite, admin) (default "readonly")
-      --enabled-components string Comma-separated list of enabled components (empty means all components enabled). Available: az_cli,monitor,fleet,network,compute,detectors,advisor,inspektorgadget,kubectl,helm,cilium,hubble
-      --allow-namespaces string   Comma-separated list of allowed Kubernetes namespaces (empty means all namespaces)
-      --otlp-endpoint string      OTLP endpoint for OpenTelemetry traces (e.g. localhost:4317)
-      --timeout int               Timeout for command execution in seconds, default is 600s (default 600)
-      --log-level string          Log level (debug, info, warn, error) (default "info")
+KUBECONFIG=/absolute/path/to/kubeconfig ./aks-mcp --access-level readonly
 ```
 
-**Environment variables:**
-- `USE_LEGACY_TOOLS`: Set to `true` to use legacy specialized tools instead of unified tools (default: `false`)
-  - `false` (default): Uses `call_az` for Azure operations and `call_kubectl` for Kubernetes operations
-  - `true`: Uses legacy tools like `az_aks_operations`, `az_compute_operations`, and specialized kubectl tools
-- Standard Azure authentication environment variables are supported (`AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_SUBSCRIPTION_ID`)
+`--default-aks-resource-id` (or `AZURE_AKS_RESOURCE_ID`) adds a separate stable `aks`
+alias; it is never assumed to be the same cluster as `default`. Startup performs no
+Azure calls, login, CLI execution, or cloud inventory discovery. With `--config`,
+ambient contexts and ARM environment values do not create targets. Explicit local
+contexts still load from JSON `kubeconfig` or the usual `KUBECONFIG` files.
+Without an eligible local context or a default ARM resource ID, discovery has no targets;
+the server does not guess an Azure cluster from a context name or subscription.
+
+The context namespace remains the default when allowed. Otherwise the first allowed
+literal namespace is used. A pattern-only policy may exclude the context namespace;
+in that case callers must specify a matching namespace. Workload queries use the
+default namespace or explicit concrete namespaces; `resources_list` accepts at
+most 16 namespaces. All-namespace authorization does not enable an unbounded
+cross-namespace query. Node IO capture requires explicit JSON opt-in.
+
+### Existing AKS with automatic Kubernetes connection
+
+Copy [examples/aks.json](examples/aks.json), replace the AKS resource ID and allowed
+namespaces, and save it at a stable absolute path. Keep `kubernetes_connection: "aks"`
+and omit `kube_context` to connect using the server's Azure identity:
+
+```sh
+./aks-mcp --config /absolute/path/to/aks.json
+```
+
+The identity needs AKS resource read and user-credential permissions, plus Kubernetes
+data-plane RBAC. The server must reach the API endpoint, including private networking
+when applicable. Start with “show the configured clusters, then check workloads in
+the development target.” Expect `aks_targets` to report `connection_mode: "aks"`,
+followed by bounded resource queries. If only Azure management is needed, select
+`kubernetes_connection: "disabled"` and enable only the required Azure components.
+
+### Kubernetes without Azure management access
+
+Use [examples/kubernetes.json](examples/kubernetes.json), set `kubeconfig` and
+`kube_context` to your existing local configuration, and choose permitted namespaces:
+
+```sh
+./aks-mcp --config /absolute/path/to/kubernetes.json
+# Enable fixed Kubernetes modifications, or use admin for lifecycle operations:
+./aks-mcp --config /absolute/path/to/kubernetes.json --access-level readwrite
+# Lifecycle operations such as delete or profile-backed create:
+./aks-mcp --config /absolute/path/to/kubernetes.json --access-level admin
+```
+
+This mode needs neither `resource_id` nor an Azure subscription or Azure management
+permission. The MCP server does not initialize Azure credentials for discovery or
+local Kubernetes calls. The kubeconfig identity must still authenticate to the API
+server and have the required Kubernetes permissions. An Entra-based kubeconfig may
+still require its configured login/plugin; this does not grant Azure management access.
+
+`aks_targets` remains available with only the `kubernetes` component. Local targets
+report `has_azure:false` and `has_kubernetes:true`; absent Azure resource metadata is
+omitted. These flags describe configuration, not effective permissions or readiness.
+Readonly exposes `aks_targets`, `k8s_inspect` and `k8s_logs`; `readwrite` adds
+`k8s_modify`, and `admin` also adds `k8s_admin`. Creation and image changes require
+approved profiles just as for AKS targets.
+
+If Azure components are also enabled, AKS resource operations on a local target return
+`capability_unavailable` before authentication. To use those operations, also configure
+its AKS `resource_id` and grant Azure permissions. Application telemetry uses its own
+configured Application Insights resource and Azure permissions, independently of the
+cluster's Azure binding. Fleet configuration still requires its Azure resource ID.
+
+After startup, begin with “show me the configured clusters and their health.” The
+client should call `aks_targets`, then select an alias from its response rather than
+inventing `dev` or `prod`. The response includes configured namespaces, profiles,
+connection mode and access ceilings. `effective_access_level` is the configured
+process/target ceiling, not a live Azure or Kubernetes RBAC check.
+
+### Create a cluster and deploy an application
+
+Configure the intended target and approved cluster/application profiles before
+startup; see [examples/provision-and-deploy.json](examples/provision-and-deploy.json).
+Replace the resource ID and approved application image, ensure the resource group
+exists, and grant the server identity creation and Kubernetes access permissions.
+The example registry is a placeholder; use an image the cluster can pull.
+
+```sh
+./aks-mcp --config /absolute/path/to/provision-and-deploy.json --access-level admin
+```
+
+Start with “preview creating the development cluster and deploying the approved app;
+show the planned location, node size, image and replicas before applying.” Expect
+profile-backed previews, then separately authorized creation and workload verification.
+In a single MCP session, discover the alias/profile names with `aks_targets`, call
+`aks_admin(action=cluster_create)`, poll `aks_inspect(action=operation_status)` until
+success, then call `k8s_admin(action=resource_create)` for the application profile.
+Use `k8s_inspect` to verify workload readiness. No kubeconfig update or MCP restart
+is needed for the default AKS connection mode.
+
+Connection acquisition follows target/namespace/profile authorization and happens
+once per tool invocation, sharing its request budget. Preflight and mutation use
+the same client. Later calls obtain fresh connection material, including after
+cluster recreation or certificate rotation. If provisioning or role propagation
+is incomplete, retry reads after readiness; never blindly repeat an uncertain write.
+This does not grant roles automatically or allow arbitrary application manifests.
+
+`dry_run:true` validates local policy, profile shape, current resource state and
+concurrency preconditions; it does not perform an Azure quota check, admission check,
+or server-side Kubernetes dry-run. `running` means an asynchronous request was accepted;
+`succeeded` means the provider API completed. Query the resource afterward to verify
+Deployment rollout and pod health.
+Creation previews include a bounded summary of the selected approved profile; they do
+not expose a complete manifest or prove service-side quota and policy acceptance.
+If a mutation is `failed` after a correctable error, fix the configuration and use a
+new `request_id`. If it is `unknown`, inspect actual resource and operation state
+before taking action; do not blindly retry it.
+
+The server is local, single-user, and stdio-only. Azure/Kubernetes RBAC still controls
+the authenticated identity. Run it with the least privileges needed for the enabled actions.
+This service is not a sandbox against someone controlling its process or configuration.
+Logs can contain sensitive workload data; namespace access includes access to that data.
+Only one management process may open a given operation ledger at a time. If startup
+reports `operation_store_busy`, close the other MCP client using the same configuration
+and retry. Keep the same `state_dir` to preserve replay protection; do not create a
+random state directory to bypass the lock.
+
+## Tools
+
+All seven components are enabled by default, exposing 11 readonly tools, 14 with
+`readwrite`, or 17 with `admin`. Selecting only `aks,kubernetes,monitor` exposes
+7/9/11 tools; all six non-Gadget components expose 10/13/16. Components select
+capabilities while the access level and target policy continue to authorize actions.
+
+Start with `aks_targets`, then select a configured alias. Use actions such as
+`aks_inspect(action=cluster_get)`, `k8s_inspect(action=resources_list)` and
+`aks_monitor(action=control_plane_logs_get)`. `k8s_logs` and `aks_app_telemetry`
+are single-operation tools. Use `--enabled-components` to select a smaller catalog.
+`inspektor_gadget_observability` restores fixed Gadget actions with bounded capture
+sessions; see [Gadget setup and action parameters](docs/inspektor-gadget-usage.md).
+
+### Discover a target, then call a tool
+
+The `cluster` parameter is a registered **alias**, not an Azure cluster name,
+ARM resource ID, kubeconfig context, or connection configuration. When an agent
+does not know the alias, it should follow this sequence:
+
+1. Call `aks_targets({})`. Read `data.items`; follow `data.next_cursor` using
+   `cursor` and the same filters until the intended target is found or the list ends.
+   Omit `subscription` initially; it is an optional configured subscription alias,
+   not a subscription ID.
+2. Identify the intended target by `resource_id`/`name` for Azure or `kube_context`
+   for a local connection. Use its exact `alias` for subsequent `cluster` arguments.
+   Check `has_azure`, `has_kubernetes`, namespace scope and `effective_access_level`,
+   and use only tools advertised by the server. These fields do not verify live RBAC
+   or resource existence.
+3. Call the chosen tool. For example, if discovery returns `alias: "default"`,
+   `kube_context: "my-local-context"`, `has_kubernetes: true` and permits namespace
+   `team`, a pod query is:
+
+   ```json
+   {"action":"resources_list","cluster":"default","kind":"pod","namespaces":["team"]}
+   ```
+
+   Pass this object to `k8s_inspect`; use `default`, not `my-local-context`.
+
+For Fleet operations, call `aks_targets({"kind":"fleet"})` and pass the returned
+`alias` as `fleet`. For creation or image changes, select a matching
+`profiles[].alias` and `kind` from the chosen target; application telemetry uses
+that cluster's `applications` aliases. Known aliases may be reused directly;
+discovery is guidance, not a mandatory per-call handshake.
+
+Without `--config`, the only possible targets are local `default` and ARM `aks`.
+They may refer to different clusters, and neither alias implies the other exists.
+Discovery returns only the context name, never kubeconfig contents, file paths or
+credentials. It does not enumerate all kubeconfig contexts or Azure subscriptions.
+If the target is missing after pagination, the agent must report the missing startup
+configuration instead of guessing a name or choosing another cluster. An empty
+list means no targets were registered (or none match the filter), not that Azure
+contains no clusters. Remove a subscription filter before concluding that no targets
+are configured. An operator can set the local context or ARM flag/environment before
+no-config startup, or supply `--config` for explicit targets and approved profiles.
+Creation also requires a predeclared target and profile; it does not register a new
+alias dynamically. After creating that target, the same alias supports Kubernetes
+operations through the `aks` connection mode without a restart.
+
+For a complete example using both startup modes, see
+[debugging a cluster](docs/debugging-a-cluster.md): discovery, Deployment and pod
+inspection, events/logs, optional Azure diagnostics, and missing-target handling.
+
+### Troubleshooting the first call
+
+`target_not_configured` means the alias is absent from the startup targets. Verify the
+exact alias returned by `aks_targets`. `scope_denied` means the process or target
+ceiling does not allow that action; review the target policy before changing access.
+`capability_unavailable` means the selected connection or Azure binding is not
+configured. `upstream_unauthorized` and `upstream_forbidden` come from the configured
+Azure/Kubernetes identity and require permission changes outside MCP. A local
+kubeconfig target still needs its explicit context and Kubernetes RBAC.
+
+For a failed mutation, correct the stated validation or permission issue and submit a
+new UUID. For an unknown mutation, inspect the resource and operation state before
+deciding what to do; the server deliberately will not retry it automatically.
+
+Readonly is the default. Restore fixed writes with `--access-level readwrite` or
+lifecycle management with `--access-level admin`; target-level ceilings can reduce
+permissions. Every mutation requires a UUID `request_id`; `dry_run=true` previews
+without sending a write. Creation and image changes use administrator-configured
+profiles; [examples/management.json](examples/management.json) shows the startup configuration. A private durable ledger prevents replay from dispatching duplicate
+writes, and inspect tools expose asynchronous operation status.
+
+Use `operations_list` through the relevant inspect tool to find prior operations by
+target and status after a restart. It returns summaries only; use `operation_status`
+for a specific operation. Ordinary readonly provider queries do not need the operation ledger. Status and
+history queries open it exclusively, as do mutations and their replays. Keep one client and one `state_dir` per
+configuration; a second management client must close the first rather than bypass a
+busy lock with a new directory.
+
+See the [management design and full action catalog](docs/design/scoped-management.md)
+for parameters, profiles, concurrency guarantees, persistence and the migration
+from the previous 33 names. The [initial diagnostic catalog](docs/design/aks-mcp-vnext.md)
+documents existing read DTOs and parameter limits. Two built-in prompts help identify
+a target and investigate cluster health.
+
+Each call uses the configured timeout (600 seconds by default). Provider requests
+retain separate timeouts and budgets. Gadget background captures allow up to
+five minutes of observation plus 20 seconds for setup and 10 seconds for final
+draining. Provider results and pagination remain bounded. Unknown arguments are
+rejected. Tool output is projected diagnostic data,
+not raw Kubernetes manifests or SDK objects. Operational logs go to stderr without
+request/response bodies; `--otlp-endpoint` enables optional tracing.
+
+## Migrating from the command-based release
+
+This release changes the tool contract. An old command such as:
+
+```sh
+aks-mcp --enabled-components az_cli,kubectl --allow-namespaces default --access-level readwrite
+```
+
+becomes, retaining the same local kubeconfig and namespace selection:
+
+```sh
+aks-mcp --enabled-components aks,kubernetes --allow-namespaces default --access-level readwrite
+```
+
+No JSON configuration is required for this local startup. Use `--config` for
+explicit multiple targets, approved creation/image profiles, or additional policies.
+An empty configuration advertises tools but has no callable targets. Old command
+arguments and tool names are not translated automatically.
+
+Target selection also changes: later tool calls accept registered aliases, not
+arbitrary cluster names or ARM IDs. No-config startup registers only the eligible
+local `default` and supplied ARM `aks` targets; discovery does not scan a subscription.
+Switching current-context after startup does not redirect the running server.
+Use explicit configuration to register multiple targets before startup.
+
+This example preserves the launch syntax; available operations follow the new
+fixed action catalog. `az_cli` has no one-to-one replacement: choose the bounded
+domain components needed by the workflow. Supported `network` and `compute`
+operations are grouped under `aks`; `kubectl` maps to `kubernetes`, and
+`inspektorgadget` maps to `gadget`. `monitor`, `advisor`, `detectors`, and `fleet`
+retain their names. Generic Helm, Cilium, and Hubble passthrough has no replacement.
+
+| Previous setting | Current setting |
+| --- | --- |
+| `--enabled-components` | Retained as the sole selector. Valid values are `aks`, `kubernetes`, `monitor`, `advisor`, `detectors`, `fleet`, `gadget`; old values such as `az_cli`, `kubectl`, `inspektorgadget`, `call_az`, and `call_kubectl` are rejected. |
+| `--toolsets` / JSON `toolsets` from earlier refactor builds | Removed. Use `--enabled-components` / JSON `enabled_components`; omitted or empty selection means all seven components. |
+| `--allow-namespaces` | Retained for no-config startup: empty means all namespaces and anchored regular expressions are supported. With config, empty adds no restriction; a non-empty filter only narrows configured scopes. JSON uses `allow_all_namespaces`, `namespace_patterns`, and concrete `namespaces`. Overlaying patterns on configured patterns is rejected; put the final policy in JSON. |
+| `--default-aks-resource-id` / `AZURE_AKS_RESOURCE_ID` | Retained for no-config startup as the separate stable `aks` alias; it never rebinds local `default`. With config, an explicit flag must match a configured target. |
+| `--timeout` | Retained integer seconds, positive and overflow-checked; default 600. JSON `timeout_seconds` follows the same rule. Provider HTTP requests retain their separate timeouts, and request/result/capture limits still apply. |
+| `USE_LEGACY_TOOLS` | Silently ignored for every value. |
+| `--access-level` | Retained values `readonly`, `readwrite`, `admin`; they enable only the fixed actions. |
+| `--transport stdio`, `--log-level`, `--help` / `-h`, `--version` | Retained; only local stdio is supported. Logs use JSON on stderr; `--version` retains the legacy five-line output. |
+| `--otlp-endpoint` | Retained; bare `host:port` and `http://host:port` use plaintext gRPC, while `https://host:port` uses TLS. |
+| `DISABLE_CACHE` | No longer read; it does not control pagination snapshots or the operation ledger. |
+| `call_az` / `call_kubectl` arguments | Reviewed action schemas; arbitrary args and manifests are unavailable. |
+
+If upgrading from an earlier build of this refactor that already has an operation
+ledger, stop old clients and start the new binary once with the original configuration
+unchanged except for renaming the former JSON `toolsets` key to `enabled_components`.
+Component selection is excluded from operation bindings, so this rename preserves
+recovery. This locates and conservatively migrates its ledger. If you edited the
+file first, restore its previous contents for that startup; old authority bindings
+cannot be safely guessed. Subsequent unrelated target/profile additions retain
+history. Kubernetes resource operations also survive unrelated namespace additions;
+Gadget records conservatively bind the complete opted-in target policy. Old records
+conservatively retain their previously configured candidate profiles because their
+format did not record which one was used. New records bind only the profiles used
+by that operation.
+
+Default ledger location stays stable as the canonical configuration file changes.
+Different files with identical initial configuration share the legacy-compatible
+ledger; use distinct explicit `state_dir` values only for intentionally independent
+deployments. Parallel clients for the same deployment must retain a shared ledger.
+Before moving that file, set `state_dir` to the existing ledger's directory. A new
+state directory starts a separate history and cannot deduplicate earlier requests.
+See [durable execution](docs/design/scoped-management.md#durable-execution-and-concurrency)
+for retention, migration and locking details.
+
+- `call_az`, `call_kubectl`, legacy `args` tools, and generic Helm/Cilium/Hubble tools
+  have been removed.
+- Arbitrary KQL, REST, manifests, pod exec/cp, credential export, remote-shell node log
+  collection are not available.
+- Inspektor Gadget retains its old tool name with closed action schemas. Arbitrary
+  `filter_params`, image overrides, packet filters and detached remote instances are
+  replaced by configured scope and process-owned sessions.
+- `readwrite` and `admin` enable fixed, reviewed actions. They do not restore arbitrary
+  commands, manifests, credentials or dynamically registered targets.
+- Clients can continue using supported older MCP protocol revisions. Old tool names
+  and arguments are not translated.
+- Configured targets without `kube_context` use automatic AKS connections; set
+  `kubernetes_connection: "disabled"` for Azure-only targets. No-config startup can
+  pin a local context as `default` when `kubernetes` or `gadget` is enabled, with an
+  optional separate `aks` target. Discovery's `has_kubernetes` describes configured
+  capability, not readiness.
 
 ## Development
 
-### Prerequisites
-
-- **Go** ≥ `1.24.x` installed on your local machine
-- **Bash** available as `/usr/bin/env bash` (Makefile targets use multi-line recipes with fail-fast mode)
-- **GNU Make** `4.x` or later
-
-> **Note:** If your login shell is different (e.g., `zsh` on **macOS**), you do **not** need to change it — the Makefile sets variables to run all recipes in `bash` for consistent behavior across platforms.
-
-### Building from Source
-
-This project includes a Makefile for convenient development, building, and testing. To see all available targets:
-
-```bash
-make help
+```sh
+go test ./...
+go test -race ./...
+go vet ./...
+go build ./cmd/aks-mcp
+make security
 ```
 
-#### Quick Start
+Tests use injected credentials and local/fake API transports. They do not require
+Azure CLI, kubectl, or access to a live Azure subscription or Kubernetes cluster.
 
-```bash
-# Build the binary
-make build
-
-# Run tests
-make test
-
-# Run tests with coverage
-make test-coverage
-
-# Format and lint code
-make check
-
-# Build for all platforms
-make release
-```
-
-#### Common Development Tasks
-
-```bash
-# Install dependencies
-make deps
-
-# Build and run with --help
-make run
-
-# Clean build artifacts
-make clean
-
-# Install binary to GOBIN
-make install
-```
-
-### Manual Build
-
-If you prefer to build without the Makefile:
-
-```bash
-go build -o aks-mcp ./cmd/aks-mcp
-```
-
-## Usage
-
-Ask any questions about your AKS clusters in your AI client, for example:
-
-```
-List all my AKS clusters in my subscription xxx.
-
-What is the network configuration of my AKS cluster?
-
-Show me the network security groups associated with my cluster.
-
-Create a new Azure Fleet named prod-fleet in eastus region.
-
-List all members in my fleet.
-
-Create a placement to deploy nginx workloads to clusters with app=frontend label.
-
-Show me all ClusterResourcePlacements in my fleet.
-```
-
-## Telemetry
-
-Telemetry collection is on by default.
-
-To opt out, set the environment variable `AKS_MCP_COLLECT_TELEMETRY=false`.
-
-## Contributing
-
-We welcome contributions to AKS-MCP! Whether you're fixing bugs, adding features, or improving documentation, your help makes this project better.
-
-**📖 [Read our detailed Contributing Guide](CONTRIBUTING.md)** for comprehensive information on:
-
-- Setting up your development environment
-- Running AKS-MCP locally and testing with AI agents
-- Understanding the codebase architecture
-- Adding new MCP tools and features
-- Testing guidelines and best practices
-- Submitting pull requests
-
-### Quick Start for Contributors
-
-1. **Prerequisites**: Go ≥ 1.24.x, Azure CLI, Git
-2. **Setup**: Fork the repo, clone locally, run `make deps && make build`
-3. **Test**: Run `make test` and `make check`
-4. **Develop**: Follow the component-based architecture in [CONTRIBUTING.md](CONTRIBUTING.md)
-
-### Contributor License Agreement
-
-Most contributions require you to agree to a Contributor License Agreement (CLA) declaring that you have the right to, and actually do, grant us the rights to use your contribution. For details, visit https://cla.opensource.microsoft.com.
-
-When you submit a pull request, a CLA bot will automatically determine whether you need to provide a CLA and decorate the PR appropriately (e.g., status check, comment). Simply follow the instructions provided by the bot. You will only need to do this once across all repos using our CLA.
-
-This project has adopted the [Microsoft Open Source Code of Conduct](https://opensource.microsoft.com/codeofconduct/). For more information see the [Code of Conduct FAQ](https://opensource.microsoft.com/codeofconduct/faq/) or contact [opencode@microsoft.com](mailto:opencode@microsoft.com) with any additional questions or comments.
-
-## Trademarks
-
-This project may contain trademarks or logos for projects, products, or services. Authorized use of Microsoft
-trademarks or logos is subject to and must follow
-[Microsoft's Trademark & Brand Guidelines](https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks/usage/general).
-Use of Microsoft trademarks or logos in modified versions of this project must not cause confusion or imply Microsoft sponsorship.
-Any use of third-party trademarks or logos are subject to those third-party's policies.
+The standalone SDK client in `scripts/live-mcp-client` supports optional `--config`
+and server flags after `--` for live stdio calls. See the
+[startup compatibility E2E report](docs/testing/startup-compat-live-2026-12-29.md)
+for the latest real AKS, Kubernetes and Gadget results, coverage limits and cleanup.
