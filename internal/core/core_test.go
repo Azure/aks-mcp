@@ -50,6 +50,63 @@ func TestConfigurationRejectsUnsafeTargets(t *testing.T) {
 		})
 	}
 }
+
+func TestNamespacePatternsAreBoundedAndValidated(t *testing.T) {
+	base := testSettings()
+	base.Clusters["prod"] = ClusterTarget{ResourceID: base.Clusters["prod"].ResourceID, NamespacePatterns: []string{`team-[a-z]+`}, DefaultNamespace: "default"}
+	rt, err := NewRuntime(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, _ := rt.Target("prod")
+	if _, err = rt.Namespace(target, "team-blue"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = rt.Namespace(target, "team-blue-1"); err == nil {
+		t.Fatal("pattern escaped its intended namespace set")
+	}
+	if _, err = rt.Namespace(target, "default"); err == nil {
+		t.Fatal("pattern unexpectedly authorized default namespace")
+	}
+	if _, err = NewRuntime(Settings{Clusters: map[string]ClusterTarget{"c": {ResourceID: base.Clusters["prod"].ResourceID, NamespacePatterns: []string{"["}}}}); err == nil {
+		t.Fatal("invalid namespace pattern accepted")
+	}
+	if _, err = NewRuntime(Settings{Clusters: map[string]ClusterTarget{"c": {ResourceID: base.Clusters["prod"].ResourceID, AllowAllNamespaces: true, NamespacePatterns: []string{".*"}}}}); err == nil {
+		t.Fatal("all namespace policy combined with pattern")
+	}
+}
+
+func TestOperationBindingPatternNarrowingAndRevocation(t *testing.T) {
+	const id = "/subscriptions/s/resourceGroups/r/providers/Microsoft.ContainerService/managedClusters/c"
+	makeRuntime := func(t *testing.T, target ClusterTarget) *Runtime {
+		t.Helper()
+		rt, err := NewRuntime(Settings{Toolsets: []string{"kubernetes"}, Clusters: map[string]ClusterTarget{"c": target}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rt
+	}
+	scope := &OperationScope{Version: 1, Kubernetes: &KubernetesOperationScope{Namespaces: []string{"team-blue"}}}
+	all := makeRuntime(t, ClusterTarget{ResourceID: id, AllowAllNamespaces: true, DefaultNamespace: "default"})
+	pattern := makeRuntime(t, ClusterTarget{ResourceID: id, NamespacePatterns: []string{`team-.*`}, DefaultNamespace: "default"})
+	list := makeRuntime(t, ClusterTarget{ResourceID: id, Namespaces: []string{"team-blue"}, DefaultNamespace: "team-blue"})
+	allBinding, err := all.scopedBinding("k8s_scale", "c", scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patternBinding, err := pattern.scopedBinding("k8s_scale", "c", scope)
+	if err != nil || patternBinding != allBinding {
+		t.Fatal("all and pattern policies did not narrow to equivalent binding", err)
+	}
+	listBinding, err := list.scopedBinding("k8s_scale", "c", scope)
+	if err != nil || listBinding != allBinding {
+		t.Fatal("all and allowlist policies did not narrow to equivalent binding", err)
+	}
+	revoked := makeRuntime(t, ClusterTarget{ResourceID: id, Namespaces: []string{"team-red"}, DefaultNamespace: "team-red"})
+	if _, err = revoked.scopedBinding("k8s_scale", "c", scope); err == nil {
+		t.Fatal("removed operation namespace remained authorized")
+	}
+}
 func TestTimeRangeValidatesDefaultEnd(t *testing.T) {
 	old := time.Now().Add(-48 * time.Hour).Format(time.RFC3339)
 	if _, _, e := (TimeRange{StartTime: old}).Resolve(); e == nil {

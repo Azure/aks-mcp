@@ -36,6 +36,7 @@ func NewARMProvider(c map[string]core.ClusterTarget, f map[string]core.FleetTarg
 	c = maps.Clone(c)
 	for a, t := range c {
 		t.Namespaces = slices.Clone(t.Namespaces)
+		t.NamespacePatterns = slices.Clone(t.NamespacePatterns)
 		c[a] = t
 	}
 	return &ARMProvider{clusters: c, fleets: maps.Clone(f), subscriptions: maps.Clone(subs), credential: cred, httpClient: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
@@ -134,7 +135,7 @@ func (p *ARMProvider) ListConfiguredTargets(_ context.Context, i SubscriptionInp
 				continue
 			}
 		}
-		out.Items = append(out.Items, TargetSummary{GadgetEnabled: t.Gadget != nil, AllowNodeObservation: t.Gadget != nil && t.Gadget.AllowNodeObservation, Alias: a, ResourceID: t.ResourceID, SubscriptionID: t.SubscriptionID, Name: t.Name, HasAzure: t.ResourceID != "", HasKubernetes: t.KubernetesMode() != "disabled", ConnectionMode: t.KubernetesMode(), Namespaces: slices.Clone(t.Namespaces), DefaultNamespace: t.DefaultNamespace, AllowClusterScoped: t.AllowClusterScoped, Applications: slices.Clone(p.applications[a])})
+		out.Items = append(out.Items, TargetSummary{GadgetEnabled: t.Gadget != nil, AllowNodeObservation: t.Gadget != nil && t.Gadget.AllowNodeObservation, Alias: a, ResourceID: t.ResourceID, SubscriptionID: t.SubscriptionID, Name: t.Name, HasAzure: t.ResourceID != "", HasKubernetes: t.KubernetesMode() != "disabled", ConnectionMode: t.KubernetesMode(), Namespaces: slices.Clone(t.Namespaces), NamespacePatterns: slices.Clone(t.NamespacePatterns), AllowAllNamespaces: t.AllowAllNamespaces, DefaultNamespace: t.DefaultNamespace, AllowClusterScoped: t.AllowClusterScoped, Applications: slices.Clone(p.applications[a])})
 	}
 	sort.Slice(out.Items, func(i, j int) bool { return out.Items[i].Alias < out.Items[j].Alias })
 	return out, nil

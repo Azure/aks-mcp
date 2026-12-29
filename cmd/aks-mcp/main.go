@@ -9,11 +9,9 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
-	"github.com/Azure/aks-mcp/internal/core"
 	"github.com/Azure/aks-mcp/internal/server"
 	"github.com/Azure/aks-mcp/internal/telemetry"
 	"github.com/Azure/aks-mcp/internal/version"
@@ -29,7 +27,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 	f := flag.NewFlagSet("aks-mcp", flag.ContinueOnError)
 	f.SetOutput(stderr)
 	path := f.String("config", "", "Path to trusted target configuration (JSON)")
-	toolsets := f.String("toolsets", "", "Comma-separated toolsets; default aks,kubernetes,monitor")
+	components := f.String("enabled-components", "", "Comma-separated components (empty means all): aks,kubernetes,monitor,advisor,detectors,fleet,gadget")
+	namespaces := f.String("allow-namespaces", "", "Allowed Kubernetes namespaces or anchored patterns (empty means no additional restriction)")
+	resourceID := f.String("default-aks-resource-id", "", "Default AKS resource ID; without --config falls back to AZURE_AKS_RESOURCE_ID")
+	timeout := f.Int("timeout", 600, "Tool execution timeout in seconds")
 	transport := f.String("transport", "stdio", "Transport (stdio only)")
 	level := f.String("access-level", "readonly", "Maximum access: readonly, readwrite, admin")
 	logLevel := f.String("log-level", "info", "Logging level: debug, info, warn, error")
@@ -42,14 +43,12 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if *showVersion {
-		_, err := fmt.Fprintln(stdout, "aks-mcp", version.GetVersion())
+		info := version.GetVersionInfo()
+		_, err := fmt.Fprintf(stdout, "aks-mcp version %s\nGit commit: %s\nGit tree state: %s\nGo version: %s\nPlatform: %s\n", info["version"], info["gitCommit"], info["gitTreeState"], info["goVersion"], info["platform"])
 		return err
 	}
 	if f.NArg() != 0 {
 		return fmt.Errorf("unexpected positional arguments")
-	}
-	if _, present := os.LookupEnv("USE_LEGACY_TOOLS"); present {
-		return fmt.Errorf("USE_LEGACY_TOOLS was removed; migrate to typed diagnostic tools (docs/design/aks-mcp-vnext.md)")
 	}
 	if *transport != "stdio" {
 		return fmt.Errorf("only local stdio transport is supported")
@@ -62,23 +61,11 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("invalid log level")
 	}
 	slog.SetDefault(slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: sl})))
-	cfg, err := core.LoadSettings(*path)
+	opts := startupOptions{path: *path, components: *components, namespaces: *namespaces, resourceID: *resourceID, timeout: *timeout, level: *level, explicit: map[string]bool{}}
+	f.Visit(func(flag *flag.Flag) { opts.explicit[flag.Name] = true })
+	cfg, err := loadStartupSettings(opts)
 	if err != nil {
 		return err
-	}
-	f.Visit(func(flag *flag.Flag) {
-		if flag.Name == "access-level" {
-			cfg.AccessLevel = *level
-		}
-	})
-	if *toolsets != "" {
-		cfg.Toolsets = strings.Split(*toolsets, ",")
-		for i := range cfg.Toolsets {
-			cfg.Toolsets[i] = strings.TrimSpace(cfg.Toolsets[i])
-		}
-		if err = cfg.Normalize(); err != nil {
-			return err
-		}
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()

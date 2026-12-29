@@ -100,6 +100,9 @@ func (r *Runtime) scopedBinding(operation, target string, scope *OperationScope)
 		t.KubernetesConnection = t.KubernetesMode()
 		if t.KubernetesConnection == "kubeconfig" {
 			cfg.Kubeconfig = r.settings.Kubeconfig
+			if cfg.Kubeconfig == "" && strings.HasPrefix(r.settings.sourcePath, "startup:") {
+				cfg.Kubeconfig = r.settings.sourcePath
+			}
 			t.ResourceID = ""
 		} else {
 			t.KubeContext = ""
@@ -109,17 +112,22 @@ func (r *Runtime) scopedBinding(operation, target string, scope *OperationScope)
 				return Error("scope_denied", "operation cluster scope is no longer authorized")
 			}
 			for _, ns := range ks.Namespaces {
-				if !slices.Contains(t.Namespaces, ns) {
+				if !t.AllowsNamespace(ns) {
 					return Error("scope_denied", "operation namespace is no longer authorized")
 				}
 			}
 			t.Namespaces = ks.Namespaces
+			t.NamespacePatterns = nil
+			t.AllowAllNamespaces = false
 			t.DefaultNamespace = ""
 			t.AllowClusterScoped = ks.ClusterScoped
 		}
 		t.Namespaces = slices.Clone(t.Namespaces)
 		slices.Sort(t.Namespaces)
 		t.Namespaces = slices.Compact(t.Namespaces)
+		t.NamespacePatterns = slices.Clone(t.NamespacePatterns)
+		slices.Sort(t.NamespacePatterns)
+		t.NamespacePatterns = slices.Compact(t.NamespacePatterns)
 		if spec.Toolset != "gadget" {
 			t.Gadget = nil
 		}

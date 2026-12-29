@@ -403,7 +403,7 @@ FodyWeavers.xsd
 *.sln.iml
 
 # Go binary
-aks-mcp
+/aks-mcp
 
 # Custom ignores for AKS-MCP
 *.exe

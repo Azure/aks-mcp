@@ -48,9 +48,9 @@ func TestDefaultAndOptionalTools(t *testing.T) {
 		name     string
 		settings core.Settings
 		count    int
-	}{{"default", core.Settings{}, 7}, {"all", core.Settings{Toolsets: []string{"aks", "kubernetes", "monitor", "advisor", "detectors", "fleet"}}, 10}, {"aks", core.Settings{Toolsets: []string{"aks"}}, 2},
-		{"default-readwrite", core.Settings{AccessLevel: "readwrite", StateDir: t.TempDir()}, 9},
-		{"default-admin", core.Settings{AccessLevel: "admin", StateDir: t.TempDir()}, 11},
+	}{{"default", core.Settings{}, 11}, {"all", core.Settings{Toolsets: []string{"aks", "kubernetes", "monitor", "advisor", "detectors", "fleet"}}, 10}, {"aks", core.Settings{Toolsets: []string{"aks"}}, 2},
+		{"default-readwrite", core.Settings{AccessLevel: "readwrite", StateDir: t.TempDir()}, 14},
+		{"default-admin", core.Settings{AccessLevel: "admin", StateDir: t.TempDir()}, 17},
 		{"all-readwrite", core.Settings{AccessLevel: "readwrite", StateDir: t.TempDir(), Toolsets: []string{"aks", "kubernetes", "monitor", "advisor", "detectors", "fleet"}}, 13},
 		{"all-admin", core.Settings{AccessLevel: "admin", StateDir: t.TempDir(), Toolsets: []string{"aks", "kubernetes", "monitor", "advisor", "detectors", "fleet"}}, 16}} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -82,7 +82,7 @@ func TestDefaultAndOptionalTools(t *testing.T) {
 				if tool.OutputSchema == nil {
 					t.Errorf("missing output schema %s", tool.Name)
 				}
-				mutation := strings.HasSuffix(tool.Name, "_modify") || strings.HasSuffix(tool.Name, "_admin")
+				mutation := strings.HasSuffix(tool.Name, "_modify") || strings.HasSuffix(tool.Name, "_admin") || (tool.Name == "inspektor_gadget_observability" && tc.settings.AccessLevel != "" && tc.settings.AccessLevel != "readonly")
 				if tool.Annotations == nil || tool.Annotations.ReadOnlyHint == mutation {
 					t.Errorf("incorrect readonly hint %s", tool.Name)
 				}

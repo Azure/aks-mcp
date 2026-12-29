@@ -1,5 +1,5 @@
 {
-  "toolsets": ["kubernetes"],
+  "enabled_components": ["kubernetes"],
   "kubeconfig": "/absolute/path/to/kubeconfig",
   "clusters": {
     "local": {

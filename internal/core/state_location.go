@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // defaultStateDirectory anchors storage to the startup configuration's identity,
@@ -26,6 +27,12 @@ func (r *Runtime) defaultStateDirectory() (string, error) {
 		return filepath.Join(root, r.operationBinding()[:24]), nil
 	}
 	sum := sha256.Sum256([]byte(identity))
+	if strings.HasPrefix(identity, "startup:") {
+		// Implicit startup is new and has no legacy ledger to migrate. Bind the
+		// actual directory to its source paths, not to equal-looking contexts
+		// from unrelated kubeconfigs. Scope changes keep this directory stable.
+		return filepath.Join(root, "startup-"+hex.EncodeToString(sum[:12])), nil
+	}
 	dir := filepath.Join(root, "config-"+hex.EncodeToString(sum[:12]))
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return "", err

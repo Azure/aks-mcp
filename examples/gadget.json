@@ -1,6 +1,6 @@
 {
   "access_level": "admin",
-  "toolsets": ["aks", "kubernetes", "gadget"],
+  "enabled_components": ["aks", "kubernetes", "gadget"],
   "clusters": {
     "dev": {
       "resource_id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/aks-dev/providers/Microsoft.ContainerService/managedClusters/dev",

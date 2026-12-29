@@ -53,6 +53,7 @@ func (r *Runtime) Target(alias string) (ClusterTarget, error) {
 		return t, Error("target_not_configured", "unknown cluster alias")
 	}
 	t.Namespaces = slices.Clone(t.Namespaces)
+	t.NamespacePatterns = slices.Clone(t.NamespacePatterns)
 	if t.Gadget != nil {
 		g := *t.Gadget
 		t.Gadget = &g
@@ -92,7 +93,7 @@ func Namespace(t ClusterTarget, n string) (string, error) {
 	if n == "" {
 		n = t.DefaultNamespace
 	}
-	if !slices.Contains(t.Namespaces, n) {
+	if !t.AllowsNamespace(n) {
 		return "", Error("scope_denied", "namespace is outside the configured scope")
 	}
 	return n, nil

@@ -1,11 +1,15 @@
 # Inspektor Gadget
 
-Enable the optional `gadget` toolset and explicitly configure `gadget` on each
+For explicit JSON configuration, enable the `gadget` component and configure `gadget` on each
 permitted cluster; see [examples/gadget.json](../examples/gadget.json). This adds
 one public tool, `inspektor_gadget_observability`. Other tool counts are unchanged.
 Use `aks_targets` to discover aliases and select a target whose `gadget_enabled`
 field is true. `catalog` returns the eleven supported capture types without expanding
 the tools/list schema into eleven tools.
+For no-config startup, bootstrap targets allow workload captures when the `gadget`
+component is enabled, including the default all-components selection. Node observation requires
+explicit target configuration (`allow_cluster_scoped` and
+`gadget.allow_node_observation`); the bootstrap path cannot enable node IO by itself.
 Use `inspektor_gadget_observability` with `action=operations_list` to find durable
 Gadget operations after a restart, filtered by cluster and status. The result is a
 summary; call `operation_status` with the returned operation ID for details. History
@@ -24,7 +28,7 @@ session access and capture operation status then use the existing Gadget runtime
 without Azure management permissions. `is_deployed`, `deploy` and `undeploy` manage
 the Azure extension and require an AKS resource binding and Azure permissions.
 Enable `kubernetes` alongside `gadget` if Kubernetes inspection is also needed;
-`aks_targets` remains available with either toolset.
+`aks_targets` remains available with either component.
 
 ## Actions and parameters
 
@@ -48,7 +52,10 @@ write or capture. Process access and the cluster's access ceiling both apply.
 Capture parameters are `cluster`, `gadget_name`, `namespace?`, `pod?`, `container?`,
 `node?`, `labels?`, `duration_seconds?`, and `max_records?`. Labels are at most 16
 `{"key":"app","value":"checkout"}` equality matches. Container requires pod.
-Omitting namespace uses the configured default, never all namespaces.
+For workload captures, omitting namespace uses the configured default, which must
+match target policy; specify a matching namespace if a pattern-only policy excludes
+the default. These captures never observe all namespaces at once. Node-scoped IO
+gadgets retain their separate explicit authorization and node-selection rules.
 
 `run` waits for a capture (default 10 seconds, maximum 30).
 `start` returns a session ID immediately (default 60 seconds, maximum 300).

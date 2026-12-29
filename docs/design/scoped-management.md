@@ -11,12 +11,12 @@ branch has a separate, closed schema and a typed server-side handler. Parameters
 from another action are rejected. There is no generic command, REST, patch,
 manifest, URL, API version, identity or credential parameter.
 
-| Enabled toolsets | readonly | readwrite | admin |
+| Enabled components | readonly | readwrite | admin |
 | --- | ---: | ---: | ---: |
 | Kubernetes only | 3 | 4 | 5 |
-| Default: aks, kubernetes, monitor | 7 | 9 | 11 |
-| All six standard toolsets | 10 | 13 | 16 |
-| All seven, including optional gadget | 11 | 14 | 17 |
+| Selected: aks, kubernetes, monitor | 7 | 9 | 11 |
+| All six non-Gadget components | 10 | 13 | 16 |
+| Default: all seven, including gadget | 11 | 14 | 17 |
 
 `readonly` is the default. `readwrite` includes reads and fixed modifications;
 `admin` also includes the listed lifecycle operations. Configure `access_level`
@@ -40,9 +40,9 @@ permissions, arguments and session lifecycle are defined in the
 ### Read operations and migration
 
 `aks_targets` uses `kind=cluster|fleet`, defaulting to `cluster`. Cluster discovery
-is always available, including when the AKS toolset is disabled; it reads trusted
+is always available, including when the AKS component is disabled; it reads trusted
 configuration without contacting Azure or Kubernetes. The Fleet branch
-requires the Fleet toolset. `k8s_logs` and `aks_app_telemetry` have no discriminator.
+requires the Fleet component. `k8s_logs` and `aks_app_telemetry` have no discriminator.
 All other tools require `action`. Parameters and diagnostic DTOs from the initial
 catalog remain unchanged unless specified below. Old names are internal operation
 IDs only and are no longer advertised or callable.
@@ -234,14 +234,37 @@ with the privileges of the Azure/Kubernetes identity that will apply them.
 
 ### Runtime AKS connections
 
+Startup has two distinct modes. Without `--config`, the server pins the current
+context from `KUBECONFIG` (or the default kubeconfig path) as the stable local alias
+`default`, preserving its context namespace when permitted. An optional
+`--default-aks-resource-id` (or `AZURE_AKS_RESOURCE_ID`) adds the independent stable
+alias `aks`; it never assumes that target is the local cluster. No Azure calls,
+login, CLI execution, or cloud inventory discovery occur during startup. The local
+target is cluster-scoped to preserve node reads, while access level still limits
+writes. `aks_targets` returns both aliases and their capabilities.
+
+With `--config`, ambient contexts and ARM environment values do not create targets.
+Explicit local contexts still use the configured kubeconfig path or standard
+`KUBECONFIG` loading rules.
+An explicit ARM flag must match a configured target and cannot rebind it. The
+`--allow-namespaces` flag adds no restriction when empty and otherwise only narrows
+scope in this mode; configured
+scope is expressed explicitly with `allow_all_namespaces`, `namespace_patterns`, or
+concrete `namespaces`. Namespace regular expressions are anchored, and every
+concrete tool namespace is validated. Pattern-only scope can exclude the context's
+default namespace; callers must then specify a matching namespace. Workload Gadget
+captures always use one concrete namespace. Node IO observation requires separate
+explicit target authorization. CLI patterns cannot overlay configured patterns;
+put the final pattern policy in JSON instead.
+
 A cluster's optional `kubernetes_connection` is `aks`, `kubeconfig`, or `disabled`.
 When omitted, an explicit `kube_context` selects `kubeconfig`; otherwise the default
 is `aks`. Explicit `aks` rejects a local context, and `kubeconfig` requires one.
 Operators migrating an Azure-only target must select `disabled` if Kubernetes
 access is not intended. `has_kubernetes` reports configured capability only.
 
-In `kubeconfig` mode, `resource_id` is optional. An explicit context is mandatory;
-the server never implicitly selects the kubeconfig's current context. Nonempty
+In configured `kubeconfig` mode, `resource_id` is optional. An explicit context is
+mandatory; the server does not implicitly import an ambient context. Nonempty
 resource IDs are still validated as AKS IDs. Without a resource ID, discovery
 reports `has_azure:false` and omits Azure resource metadata. `has_azure` reports a
 configured binding, not permission or resource existence. AKS management,
@@ -319,6 +342,15 @@ Use explicit, distinct `state_dir` values only for intentionally independent dep
 not for parallel clients that need shared replay protection. Library callers without a file path
 retain configuration-hash isolation and should set `StateDir` for stable recovery.
 
+No-config startup uses a separate ledger directory derived from the ordered,
+normalized kubeconfig source paths. Namespace/access changes and adding a local
+context at those same paths retain the directory; changing the source paths creates
+an independent instance. Local operation bindings also include these paths, so
+identically named contexts from different files cannot replay each other's writes,
+even if an operator explicitly selects a shared ledger. Instances using the same
+source paths share the single-process lock. Local `default` and Azure `aks` aliases
+remain stable when either target is added or removed.
+
 Each new record binds only its relevant target connection/scope, the profiles it
 used and any secondary Fleet member cluster. Azure operations bind to ARM identity;
 Kubernetes operations bind to their connection and actually used namespaces or
@@ -333,7 +365,8 @@ capture. The narrower per-operation namespace behavior described above applies t
 Kubernetes resource operations; Gadget capture sessions themselves remain process-owned.
 
 On the first upgrade from full-configuration bindings, start with the original
-configuration unchanged. The locator preserves the original ledger directory and
+configuration, renaming only a former `toolsets` key to `enabled_components` if present.
+Component selection is excluded from bindings. The locator preserves the original ledger directory and
 OS lock, including an empty ledger held by an old process. Matching old records are
 migrated conservatively: their old format cannot identify the used profile, so all
 profiles and Kubernetes scope grants then bound to that target remain in their binding. Fleet member additions
@@ -395,11 +428,11 @@ on the server before emitting structured content plus the JSON text fallback.
 Input branches reuse identical schema definitions without relaxing validation.
 Budgets, cursors, authorization and audit events retain individual operation IDs.
 
-The previous 33-tool catalog occupied 49,650 compact JSON bytes. Protocol tests
+The superseded 33-tool catalog occupied 49,650 compact JSON bytes. Protocol tests
 limit the new all-domain readonly catalog to 30 KiB and the full 16-tool admin
 catalog to 40 KiB; the full 17-tool admin catalog including Gadget is limited to
 46 KiB. These are byte budgets, not token estimates: clients differ in
-how tool schemas are injected into prompts. Toolsets still allow clients to load
+how tool schemas are injected into prompts. Components still allow clients to load
 only the domains they need. The server does not depend on dynamic tool discovery
 or a model-generated execution DSL.
 

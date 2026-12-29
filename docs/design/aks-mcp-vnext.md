@@ -1,18 +1,21 @@
 # AKS-MCP vNext: Design and Tool Contract
 
 > **Historical baseline:** The [scoped management design](scoped-management.md) supersedes
-> the public tool names, tool counts, output schema advertisement and readonly-only
-> access model below. Read-operation parameters and result DTO descriptions remain
-> applicable through the documented new tool/action mapping.
+> the public tool names, tool counts, startup contract, output schema advertisement,
+> and readonly-only access model below. Read-operation parameters and result DTO
+> descriptions remain applicable only through the current tool/action mapping.
 
-Status: implementation contract. Release scope: local, single-user, read-only diagnostics.
-Tool and configuration compatibility is intentionally broken; protocol compatibility is retained.
+Status: historical baseline (superseded). The current release is local, single-user,
+stdio-only and supports readonly, readwrite, and admin access. Tool and configuration
+compatibility is intentionally broken; protocol compatibility is retained.
 
 ## Goals and architecture
 
-Replace general-purpose command execution with 33 reviewed tools in six toolsets.
-The default toolsets are `aks`, `kubernetes`, and `monitor` (18 tools).
-`advisor`, `detectors`, and `fleet` are optional (15 tools).
+This historical design proposed replacing general-purpose command execution with
+33 reviewed tools. It is superseded by compact grouped tools and seven selectable
+components: `aks`, `kubernetes`, `monitor`, `advisor`, `detectors`, `fleet`, and
+`gadget`. Use `enabled_components` in JSON or `--enabled-components` on the CLI;
+omitted or empty JSON selection means all seven.
 
 The layers are MCP typed adapters, an operation catalog and policy, diagnostic services,
 and private providers. Providers use Azure SDK/client-go or fixed service APIs. Business
@@ -30,8 +33,12 @@ Helm/Cilium/Hubble wrappers are absent. They cannot be enabled by a legacy flag.
 
 ## Target configuration and authentication
 
-Targets are immutable aliases declared in a trusted JSON configuration passed with
-`--config`. See [the configuration example](../../examples/diagnostics.json).
+Configured targets are immutable aliases declared in trusted JSON passed with
+`--config`; see [the configuration example](../../examples/diagnostics.json).
+Without `--config`, the current local kubeconfig context is pinned as `default`,
+and an optional ARM resource flag creates a separate `aks` alias. No Azure calls,
+login, CLI execution, or inventory discovery occur during startup. This zero-config
+startup path and its namespace policy supersede the assumptions in this document.
 
 - A cluster binds an AKS resource ID (optional with an explicit local kubeconfig
   context; see [the current connection design](scoped-management.md#runtime-aks-connections)), namespace
@@ -50,11 +57,13 @@ URLs, certificates, tokens, file paths, or API versions to override configured t
 Azure/Kubernetes RBAC remains the underlying authorization boundary; the service is
 not a workstation sandbox. Configuration changes require restarting the process.
 
-`namespaces` in target configuration is an allowlist. If omitted it contains the
-configured `default_namespace`, which defaults to `default`. Cluster-scoped Kubernetes
-reads are disabled unless `allow_cluster_scoped` is true. Every call checks target
-and namespace policy before reading resources. Logs are potentially sensitive data;
-no blanket claim of complete secret redaction is made.
+Configured namespace policy is explicit: use `allow_all_namespaces`, anchored
+`namespace_patterns`, or concrete `namespaces`; every tool namespace is validated.
+No-config `--allow-namespaces` may be empty (all namespaces), a list, or anchored
+patterns. Cluster-scoped reads are enabled for no-config targets to preserve
+node reads. Workload Gadget captures always select one concrete namespace; node IO
+requires separate explicit authorization. Every call checks target
+and namespace policy before reading resources.
 
 ## Shared inputs and results
 
@@ -229,8 +238,16 @@ placement apply, or credential retrieval.
 
 ## Migration and acceptance
 
+This section is retained as historical acceptance context. The current release
+retains the bounded profiles and provider checks, but uses the startup and grouped
+tool contract in `scoped-management.md`; details below that mention only readonly
+access, the 33-tool catalog, or legacy startup flags are superseded.
+
 The new release ships one implementation. Remove call_az, call_kubectl, legacy args
-interfaces, USE_LEGACY_TOOLS, CLI executors/classifiers, and obsolete dependencies.
+interfaces, CLI executors/classifiers, and obsolete dependencies. `USE_LEGACY_TOOLS`
+is ignored for compatibility. Creation/image profiles and target configuration remain
+required where lifecycle operations need them; arbitrary commands, manifests,
+Helm/Cilium/Hubble, and dynamic targets remain unavailable.
 Retain domain validation, replacing command-language validation with input and scope
 checks. `--access-level readonly` remains a compatibility value; other levels fail.
 Update built-in prompts to use aliases and reviewed tools, never CLI fallbacks.

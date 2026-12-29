@@ -59,7 +59,7 @@ func endpointFor(raw string) (string, bool, error) {
 		return "", false, nil
 	}
 	if host, _, err := net.SplitHostPort(raw); err == nil && host != "" && !strings.ContainsAny(raw, "/?#@") {
-		return raw, false, nil
+		return raw, true, nil
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -72,7 +72,7 @@ func endpointFor(raw string) (string, bool, error) {
 		if strings.Contains(raw, "/") {
 			return "", false, fmt.Errorf("invalid OTLP endpoint")
 		}
-		return raw, false, nil
+		return raw, true, nil
 	}
 	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Path != "" || u.RawQuery != "" {
 		return "", false, fmt.Errorf("invalid OTLP endpoint")

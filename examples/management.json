@@ -1,10 +1,10 @@
 {
-  "toolsets": [
+  "enabled_components": [
     "aks",
     "kubernetes",
     "monitor"
   ],
-  "timeout_seconds": 60,
+  "timeout_seconds": 600,
   "subscriptions": {
     "development": "00000000-0000-0000-0000-000000000000"
   },

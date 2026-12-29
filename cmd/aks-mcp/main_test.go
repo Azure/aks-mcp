@@ -7,7 +7,7 @@ import (
 )
 
 func TestRemovedFlagsAndModes(t *testing.T) {
-	for _, args := range [][]string{{"--transport", "http"}, {"--access-level", "root"}, {"--enabled-components", "az_cli"}, {"--additional-tools", "helm"}} {
+	for _, args := range [][]string{{"--transport", "http"}, {"--access-level", "root"}, {"--enabled-components", "az_cli"}, {"--enabled-components", "kubectl"}, {"--enabled-components", "call_az"}, {"--enabled-components", "call_kubectl"}, {"--toolsets", "aks"}, {"--additional-tools", "helm"}} {
 		var out, errout bytes.Buffer
 		if e := run(args, &out, &errout); e == nil {
 			t.Fatalf("accepted removed configuration %v", args)
@@ -17,20 +17,12 @@ func TestRemovedFlagsAndModes(t *testing.T) {
 		}
 	}
 }
-func TestLegacyEnvironmentRejected(t *testing.T) {
-	t.Setenv("USE_LEGACY_TOOLS", "false")
-	var out, errout bytes.Buffer
-	e := run(nil, &out, &errout)
-	if e == nil || !strings.Contains(e.Error(), "removed") {
-		t.Fatal(e)
-	}
-}
 func TestVersionDoesNotAuthenticate(t *testing.T) {
 	var out, errout bytes.Buffer
 	if e := run([]string{"--version"}, &out, &errout); e != nil {
 		t.Fatal(e)
 	}
-	if !strings.Contains(out.String(), "aks-mcp") {
+	if !strings.HasPrefix(out.String(), "aks-mcp version ") || len(strings.Split(strings.TrimSpace(out.String()), "\n")) != 5 {
 		t.Fatal(out.String())
 	}
 }

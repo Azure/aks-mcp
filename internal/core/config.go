@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
 )
@@ -28,6 +29,8 @@ type ClusterTarget struct {
 	KubeContext          string          `json:"kube_context,omitempty"`
 	KubernetesConnection string          `json:"kubernetes_connection,omitempty"`
 	Namespaces           []string        `json:"namespaces,omitempty"`
+	NamespacePatterns    []string        `json:"namespace_patterns,omitempty"`
+	AllowAllNamespaces   bool            `json:"allow_all_namespaces,omitempty"`
 	DefaultNamespace     string          `json:"default_namespace,omitempty"`
 	AllowClusterScoped   bool            `json:"allow_cluster_scoped,omitempty"`
 	SubscriptionID       string          `json:"-"`
@@ -77,7 +80,7 @@ type Settings struct {
 	AccessLevel    string                       `json:"access_level,omitempty"`
 	StateDir       string                       `json:"state_dir,omitempty"`
 	Profiles       map[string]Profile           `json:"profiles,omitempty"`
-	Toolsets       []string                     `json:"toolsets,omitempty"`
+	Toolsets       []string                     `json:"enabled_components,omitempty"`
 	Kubeconfig     string                       `json:"kubeconfig,omitempty"`
 	Subscriptions  map[string]string            `json:"subscriptions,omitempty"`
 	Clusters       map[string]ClusterTarget     `json:"clusters,omitempty"`
@@ -89,6 +92,12 @@ type Settings struct {
 var aliasPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
 
 func LoadSettings(path string) (Settings, error) {
+	return LoadSettingsWithOverrides(path, nil)
+}
+
+// LoadSettingsWithOverrides applies trusted startup options before defaults and
+// validation. Tool requests never participate in configuration construction.
+func LoadSettingsWithOverrides(path string, override func(*Settings) error) (Settings, error) {
 	var c Settings
 	if path != "" {
 		resolved, e := filepath.Abs(path)
@@ -114,8 +123,24 @@ func LoadSettings(path string) (Settings, error) {
 			return c, fmt.Errorf("configuration must contain one JSON object")
 		}
 	}
+	if override != nil {
+		if err := override(&c); err != nil {
+			return c, err
+		}
+	}
 	return c, c.Normalize()
 }
+
+// SetStartupIdentity anchors implicit startup state independently of target and
+// permission changes. The caller supplies trusted local configuration paths.
+func (c *Settings) SetStartupIdentity(identity string) {
+	c.sourcePath = "startup:" + identity
+}
+
+func AllComponents() []string {
+	return []string{"aks", "kubernetes", "monitor", "advisor", "detectors", "fleet", "gadget"}
+}
+
 func (c *Settings) Normalize() error {
 	if c.AccessLevel == "" {
 		c.AccessLevel = "readonly"
@@ -124,18 +149,18 @@ func (c *Settings) Normalize() error {
 		return fmt.Errorf("access_level must be readonly, readwrite, or admin")
 	}
 	if len(c.Toolsets) == 0 {
-		c.Toolsets = []string{"aks", "kubernetes", "monitor"}
+		c.Toolsets = AllComponents()
 	}
 	for _, s := range c.Toolsets {
-		if !slices.Contains([]string{"aks", "kubernetes", "monitor", "advisor", "detectors", "fleet", "gadget"}, s) {
-			return fmt.Errorf("unknown toolset %q", s)
+		if !slices.Contains(AllComponents(), s) {
+			return fmt.Errorf("unknown component %q; valid values: %s", s, strings.Join(AllComponents(), ","))
 		}
 	}
 	if c.TimeoutSeconds == 0 {
-		c.TimeoutSeconds = 60
+		c.TimeoutSeconds = 600
 	}
-	if c.TimeoutSeconds < 1 || c.TimeoutSeconds > 60 {
-		return fmt.Errorf("timeout_seconds must be 1..60")
+	if c.TimeoutSeconds < 1 || int64(c.TimeoutSeconds) > int64((1<<63-1)/time.Second) {
+		return fmt.Errorf("timeout_seconds must be positive and fit a time.Duration")
 	}
 	for a, id := range c.Subscriptions {
 		if !aliasPattern.MatchString(a) || id == "" || strings.ContainsAny(id, "/\\?# \t\r\n") {
@@ -195,15 +220,28 @@ func (c *Settings) Normalize() error {
 		if t.DefaultNamespace == "" {
 			t.DefaultNamespace = "default"
 		}
-		if len(t.Namespaces) == 0 {
+		if t.AllowAllNamespaces && (len(t.Namespaces) != 0 || len(t.NamespacePatterns) != 0) {
+			return fmt.Errorf("cluster %q cannot combine allow_all_namespaces with namespace restrictions", a)
+		}
+		for _, pattern := range t.NamespacePatterns {
+			if _, e := regexp.Compile("^(?:" + pattern + ")$"); e != nil {
+				return fmt.Errorf("invalid namespace pattern in cluster %q: %w", a, e)
+			}
+		}
+		slices.Sort(t.NamespacePatterns)
+		t.NamespacePatterns = slices.Compact(t.NamespacePatterns)
+		if !t.AllowAllNamespaces && len(t.Namespaces) == 0 && len(t.NamespacePatterns) == 0 {
 			t.Namespaces = []string{t.DefaultNamespace}
+		}
+		if !namespacePattern.MatchString(t.DefaultNamespace) {
+			return fmt.Errorf("invalid default namespace in cluster %q", a)
 		}
 		for _, n := range t.Namespaces {
 			if !namespacePattern.MatchString(n) {
 				return fmt.Errorf("invalid namespace in cluster %q", a)
 			}
 		}
-		if !slices.Contains(t.Namespaces, t.DefaultNamespace) {
+		if !t.AllowAllNamespaces && len(t.NamespacePatterns) == 0 && !slices.Contains(t.Namespaces, t.DefaultNamespace) {
 			return fmt.Errorf("default namespace outside allowed scope for %q", a)
 		}
 		c.Clusters[a] = t
@@ -244,6 +282,24 @@ func (c *Settings) Normalize() error {
 		}
 	}
 	return c.validateProfiles()
+}
+
+// AllowsNamespace reports whether name is a valid concrete namespace authorized
+// by this target. Namespace wildcards and malformed names are never accepted.
+func (t ClusterTarget) AllowsNamespace(name string) bool {
+	if !namespacePattern.MatchString(name) {
+		return false
+	}
+	if t.AllowAllNamespaces || slices.Contains(t.Namespaces, name) {
+		return true
+	}
+	for _, pattern := range t.NamespacePatterns {
+		matched, err := regexp.MatchString("^(?:"+pattern+")$", name)
+		if err == nil && matched {
+			return true
+		}
+	}
+	return false
 }
 func parseID(s, want string) (*arm.ResourceID, error) {
 	if strings.ContainsAny(s, "?#\\\r\n") || strings.Contains(s, "..") || strings.Contains(s, "%") {

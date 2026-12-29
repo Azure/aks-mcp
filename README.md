@@ -49,8 +49,40 @@ args = ["--config", "/absolute/path/to/diagnostics.json"]
 ```
 
 The command is always local stdio. Supported startup flags are `--config`,
-`--access-level`, `--toolsets`, `--transport stdio`, `--log-level`, `--otlp-endpoint`,
-and `--version`; there is no HTTP server or shell command mode.
+`--enabled-components`, `--access-level`, `--timeout`, `--allow-namespaces`,
+`--default-aks-resource-id`, `--transport stdio`, `--log-level`, `--otlp-endpoint`,
+`--help`, and `--version`; there is no HTTP server or shell command mode.
+`--enabled-components` accepts `aks`, `kubernetes`, `monitor`, `advisor`, `detectors`,
+`fleet`, and `gadget`. Explicit CLI values override JSON `enabled_components`;
+an explicitly empty CLI value enables all seven. Without a CLI selection, omitted
+or empty JSON `enabled_components` also enables all seven. `USE_LEGACY_TOOLS` is
+silently ignored, including `true`, `false`, and an empty value.
+
+### Zero-configuration local startup
+
+Omit `--config` for a local cluster. The server imports the trusted `KUBECONFIG` (or
+the client-go default path) and pins its current context at startup. The local target
+uses the stable alias `default`; an empty `--allow-namespaces` means all namespaces,
+and the flag also accepts lists or anchored regular expressions. This target is
+cluster-scoped so node reads remain available; access level still limits writes.
+
+```sh
+KUBECONFIG=/absolute/path/to/kubeconfig ./aks-mcp --access-level readonly
+```
+
+`--default-aks-resource-id` (or `AZURE_AKS_RESOURCE_ID`) adds a separate stable `aks`
+alias; it is never assumed to be the same cluster as `default`. Startup performs no
+Azure calls, login, CLI execution, or cloud inventory discovery. With `--config`,
+ambient contexts and ARM environment values do not create targets. Explicit local
+contexts still load from JSON `kubeconfig` or the usual `KUBECONFIG` files.
+Without a current context or a default ARM resource ID, discovery has no targets;
+the server does not guess an Azure cluster from a context name or subscription.
+
+The context namespace remains the default when allowed. Otherwise the first allowed
+literal namespace is used. A pattern-only policy may exclude the context namespace;
+in that case callers must specify a matching namespace. All-namespace authorization
+still requires a concrete namespace on each workload query; it does not imply an
+unbounded cross-namespace query. Node IO capture requires explicit JSON opt-in.
 
 ### Existing AKS with automatic Kubernetes connection
 
@@ -67,7 +99,7 @@ data-plane RBAC. The server must reach the API endpoint, including private netwo
 when applicable. Start with “show the configured clusters, then check workloads in
 the development target.” Expect `aks_targets` to report `connection_mode: "aks"`,
 followed by bounded resource queries. If only Azure management is needed, select
-`kubernetes_connection: "disabled"` and enable only the required Azure toolsets.
+`kubernetes_connection: "disabled"` and enable only the required Azure components.
 
 ### Kubernetes without Azure management access
 
@@ -88,14 +120,14 @@ local Kubernetes calls. The kubeconfig identity must still authenticate to the A
 server and have the required Kubernetes permissions. An Entra-based kubeconfig may
 still require its configured login/plugin; this does not grant Azure management access.
 
-`aks_targets` remains available with only the `kubernetes` toolset. Local targets
+`aks_targets` remains available with only the `kubernetes` component. Local targets
 report `has_azure:false` and `has_kubernetes:true`; absent Azure resource metadata is
 omitted. These flags describe configuration, not effective permissions or readiness.
 Readonly exposes `aks_targets`, `k8s_inspect` and `k8s_logs`; `readwrite` adds
 `k8s_modify`, and `admin` also adds `k8s_admin`. Creation and image changes require
 approved profiles just as for AKS targets.
 
-If Azure toolsets are also enabled, AKS resource operations on a local target return
+If Azure components are also enabled, AKS resource operations on a local target return
 `capability_unavailable` before authentication. To use those operations, also configure
 its AKS `resource_id` and grant Azure permissions. Application telemetry uses its own
 configured Application Insights resource and Azure permissions, independently of the
@@ -157,21 +189,21 @@ random state directory to bypass the lock.
 
 ## Tools
 
-There are at most 17 domain tools. The default `aks`, `kubernetes`, and `monitor`
-toolsets expose 7 readonly tools, 9 with `readwrite`, or 11 with `admin`. With all
-six standard toolsets enabled, the corresponding counts are 10, 13 and 16.
-The optional `gadget` toolset adds one tool at each access level (11, 14 and 17 total).
+All seven components are enabled by default, exposing 11 readonly tools, 14 with
+`readwrite`, or 17 with `admin`. Selecting only `aks,kubernetes,monitor` exposes
+7/9/11 tools; all six non-Gadget components expose 10/13/16. Components select
+capabilities while the access level and target policy continue to authorize actions.
 
 Start with `aks_targets`, then select a configured alias. Use actions such as
 `aks_inspect(action=cluster_get)`, `k8s_inspect(action=resources_list)` and
 `aks_monitor(action=control_plane_logs_get)`. `k8s_logs` and `aks_app_telemetry`
-are single-operation tools. Enable `advisor`, `detectors`, `fleet` or `gadget` explicitly.
+are single-operation tools. Use `--enabled-components` to select a smaller catalog.
 `inspektor_gadget_observability` restores fixed Gadget actions with bounded capture
 sessions; see [Gadget setup and action parameters](docs/inspektor-gadget-usage.md).
 
 ### Troubleshooting the first call
 
-`target_not_configured` means the alias is absent from the startup JSON. Verify the
+`target_not_configured` means the alias is absent from the startup targets. Verify the
 exact alias returned by `aks_targets`. `scope_denied` means the process or target
 ceiling does not allow that action; review the target policy before changing access.
 `capability_unavailable` means the selected connection or Azure binding is not
@@ -203,10 +235,11 @@ from the previous 33 names. The [initial diagnostic catalog](docs/design/aks-mcp
 documents existing read DTOs and parameter limits. Two built-in prompts help identify
 a target and investigate cluster health.
 
-Each call has a maximum 60-second deadline (Gadget background captures allow up to
+Each call uses the configured timeout (600 seconds by default). Provider requests
+retain separate timeouts and budgets. Gadget background captures allow up to
 five minutes of observation plus 20 seconds for setup and 10 seconds for final
-draining), bounded provider requests and results, and scoped
-pagination. Unknown arguments are rejected. Tool output is projected diagnostic data,
+draining. Provider results and pagination remain bounded. Unknown arguments are
+rejected. Tool output is projected diagnostic data,
 not raw Kubernetes manifests or SDK objects. Operational logs go to stderr without
 request/response bodies; `--otlp-endpoint` enables optional tracing.
 
@@ -218,32 +251,36 @@ This release changes the tool contract. An old command such as:
 aks-mcp --enabled-components az_cli,kubectl --allow-namespaces default --access-level readwrite
 ```
 
-becomes, after creating a trusted target configuration:
+becomes, retaining the same local kubeconfig and namespace selection:
 
 ```sh
-aks-mcp --config /absolute/path/to/aks.json --toolsets aks,kubernetes --access-level readwrite
+aks-mcp --enabled-components aks,kubernetes --allow-namespaces default --access-level readwrite
 ```
 
-The replacement configuration must bind target IDs/contexts and namespace scope.
+No JSON configuration is required for this local startup. Use `--config` for
+explicit multiple targets, approved creation/image profiles, or additional policies.
 An empty configuration advertises tools but has no callable targets. Old command
 arguments and tool names are not translated automatically.
 
 | Previous setting | Current setting |
 | --- | --- |
-| `--enabled-components` | `--toolsets`; `az_cli` becomes `aks`, `kubectl` becomes `kubernetes`, `inspektorgadget` becomes `gadget`. Network/compute reads are actions in `aks_inspect`. |
-| `--allow-namespaces` | Per-target `namespaces` and `default_namespace` in JSON; omitted scope defaults to `default`, not all namespaces. |
-| `--default-aks-resource-id` / `AZURE_AKS_RESOURCE_ID` | Explicit `clusters.<alias>.resource_id`; calls select that alias. |
-| `--timeout` | JSON `timeout_seconds`, limited to 1..60; default 60. |
-| `USE_LEGACY_TOOLS` | Unset it entirely, including a value of `false`; its presence is rejected. |
+| `--enabled-components` | Retained as the sole selector. Valid values are `aks`, `kubernetes`, `monitor`, `advisor`, `detectors`, `fleet`, `gadget`; old values such as `az_cli`, `kubectl`, `inspektorgadget`, `call_az`, and `call_kubectl` are rejected. |
+| `--toolsets` | Removed. In JSON, use public field `enabled_components`; omitted or empty means all seven components. |
+| `--allow-namespaces` | Retained for no-config startup: empty means all namespaces and anchored regular expressions are supported. With config, empty adds no restriction; a non-empty filter only narrows configured scopes. JSON uses `allow_all_namespaces`, `namespace_patterns`, and concrete `namespaces`. Overlaying patterns on configured patterns is rejected; put the final policy in JSON. |
+| `--default-aks-resource-id` / `AZURE_AKS_RESOURCE_ID` | Retained for no-config startup as the separate stable `aks` alias; it never rebinds local `default`. With config, an explicit flag must match a configured target. |
+| `--timeout` | Retained integer seconds, positive and overflow-checked; default 600. JSON `timeout_seconds` follows the same rule. Provider HTTP requests retain their separate timeouts, and request/result/capture limits still apply. |
+| `USE_LEGACY_TOOLS` | Silently ignored for every value. |
 | `--access-level` | Retained values `readonly`, `readwrite`, `admin`; they enable only the fixed actions. |
-| `--transport stdio`, `--log-level`, `--help` / `-h`, `--version` | Retained; only local stdio is supported. Logs use JSON on stderr; version output is a single `aks-mcp <version>` line. |
-| `--otlp-endpoint` | Retained; bare `host:port` uses TLS. Use `http://localhost:4317` for a local plaintext collector. |
+| `--transport stdio`, `--log-level`, `--help` / `-h`, `--version` | Retained; only local stdio is supported. Logs use JSON on stderr; `--version` retains the legacy five-line output. |
+| `--otlp-endpoint` | Retained; bare `host:port` and `http://host:port` use plaintext gRPC, while `https://host:port` uses TLS. |
 | `DISABLE_CACHE` | No longer read; it does not control pagination snapshots or the operation ledger. |
 | `call_az` / `call_kubectl` arguments | Reviewed action schemas; arbitrary args and manifests are unavailable. |
 
 If upgrading from an earlier build of this refactor that already has an operation
 ledger, stop old clients and start the new binary once with the original configuration
-unchanged. This locates and conservatively migrates its ledger. If you edited the
+unchanged except for renaming the former JSON `toolsets` key to `enabled_components`.
+Component selection is excluded from operation bindings, so this rename preserves
+recovery. This locates and conservatively migrates its ledger. If you edited the
 file first, restore its previous contents for that startup; old authority bindings
 cannot be safely guessed. Subsequent unrelated target/profile additions retain
 history. Kubernetes resource operations also survive unrelated namespace additions;
@@ -272,9 +309,10 @@ for retention, migration and locking details.
   commands, manifests, credentials or dynamically registered targets.
 - Clients can continue using supported older MCP protocol revisions. Old tool names
   and arguments are not translated.
-- Targets without `kube_context` now default to automatic AKS connections. Set
-  `kubernetes_connection: "disabled"` to preserve an Azure-only target. Discovery's
-  `has_kubernetes` describes configured capability, not resource existence/readiness.
+- Configured targets without `kube_context` use automatic AKS connections; set
+  `kubernetes_connection: "disabled"` for Azure-only targets. No-config startup uses
+  the pinned local kubeconfig context for `default`, with an optional separate `aks`
+  target. Discovery's `has_kubernetes` describes configured capability, not readiness.
 
 ## Development
 

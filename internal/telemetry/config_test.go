@@ -17,7 +17,7 @@ func TestEndpointValidation(t *testing.T) {
 		insecure bool
 		ok       bool
 	}{
-		{"localhost:4317", false, true}, {"https://collector.example:4317", false, true}, {"http://127.0.0.1:4317", true, true}, {"http://collector.example:4317", true, true}, {"ftp://collector:4317", false, false},
+		{"localhost:4317", true, true}, {"collector.example", true, true}, {"https://collector.example:4317", false, true}, {"http://127.0.0.1:4317", true, true}, {"http://collector.example:4317", true, true}, {"ftp://collector:4317", false, false},
 	} {
 		_, insecure, err := endpointFor(tc.raw)
 		if (err == nil) != tc.ok || err == nil && insecure != tc.insecure {
