@@ -60,8 +60,10 @@ silently ignored, including `true`, `false`, and an empty value.
 
 ### Zero-configuration local startup
 
-Omit `--config` for a local cluster. The server imports the trusted `KUBECONFIG` (or
-the client-go default path) and pins its current context at startup. The local target
+Omit `--config` for a local cluster. When `kubernetes` or `gadget` is enabled, the
+server loads the trusted `KUBECONFIG` (or the client-go default path) and pins its
+current context at startup. With neither component selected, it does not load the
+local context. The local target
 uses the stable alias `default`; an empty `--allow-namespaces` means all namespaces,
 and the flag also accepts lists or anchored regular expressions. This target is
 cluster-scoped so node reads remain available; access level still limits writes.
@@ -75,14 +77,15 @@ alias; it is never assumed to be the same cluster as `default`. Startup performs
 Azure calls, login, CLI execution, or cloud inventory discovery. With `--config`,
 ambient contexts and ARM environment values do not create targets. Explicit local
 contexts still load from JSON `kubeconfig` or the usual `KUBECONFIG` files.
-Without a current context or a default ARM resource ID, discovery has no targets;
+Without an eligible local context or a default ARM resource ID, discovery has no targets;
 the server does not guess an Azure cluster from a context name or subscription.
 
 The context namespace remains the default when allowed. Otherwise the first allowed
 literal namespace is used. A pattern-only policy may exclude the context namespace;
-in that case callers must specify a matching namespace. All-namespace authorization
-still requires a concrete namespace on each workload query; it does not imply an
-unbounded cross-namespace query. Node IO capture requires explicit JSON opt-in.
+in that case callers must specify a matching namespace. Workload queries use the
+default namespace or explicit concrete namespaces; `resources_list` accepts at
+most 16 namespaces. All-namespace authorization does not enable an unbounded
+cross-namespace query. Node IO capture requires explicit JSON opt-in.
 
 ### Existing AKS with automatic Kubernetes connection
 
@@ -262,10 +265,17 @@ explicit multiple targets, approved creation/image profiles, or additional polic
 An empty configuration advertises tools but has no callable targets. Old command
 arguments and tool names are not translated automatically.
 
+This example preserves the launch syntax; available operations follow the new
+fixed action catalog. `az_cli` has no one-to-one replacement: choose the bounded
+domain components needed by the workflow. Supported `network` and `compute`
+operations are grouped under `aks`; `kubectl` maps to `kubernetes`, and
+`inspektorgadget` maps to `gadget`. `monitor`, `advisor`, `detectors`, and `fleet`
+retain their names. Generic Helm, Cilium, and Hubble passthrough has no replacement.
+
 | Previous setting | Current setting |
 | --- | --- |
 | `--enabled-components` | Retained as the sole selector. Valid values are `aks`, `kubernetes`, `monitor`, `advisor`, `detectors`, `fleet`, `gadget`; old values such as `az_cli`, `kubectl`, `inspektorgadget`, `call_az`, and `call_kubectl` are rejected. |
-| `--toolsets` | Removed. In JSON, use public field `enabled_components`; omitted or empty means all seven components. |
+| `--toolsets` / JSON `toolsets` from earlier refactor builds | Removed. Use `--enabled-components` / JSON `enabled_components`; omitted or empty selection means all seven components. |
 | `--allow-namespaces` | Retained for no-config startup: empty means all namespaces and anchored regular expressions are supported. With config, empty adds no restriction; a non-empty filter only narrows configured scopes. JSON uses `allow_all_namespaces`, `namespace_patterns`, and concrete `namespaces`. Overlaying patterns on configured patterns is rejected; put the final policy in JSON. |
 | `--default-aks-resource-id` / `AZURE_AKS_RESOURCE_ID` | Retained for no-config startup as the separate stable `aks` alias; it never rebinds local `default`. With config, an explicit flag must match a configured target. |
 | `--timeout` | Retained integer seconds, positive and overflow-checked; default 600. JSON `timeout_seconds` follows the same rule. Provider HTTP requests retain their separate timeouts, and request/result/capture limits still apply. |
@@ -310,9 +320,10 @@ for retention, migration and locking details.
 - Clients can continue using supported older MCP protocol revisions. Old tool names
   and arguments are not translated.
 - Configured targets without `kube_context` use automatic AKS connections; set
-  `kubernetes_connection: "disabled"` for Azure-only targets. No-config startup uses
-  the pinned local kubeconfig context for `default`, with an optional separate `aks`
-  target. Discovery's `has_kubernetes` describes configured capability, not readiness.
+  `kubernetes_connection: "disabled"` for Azure-only targets. No-config startup can
+  pin a local context as `default` when `kubernetes` or `gadget` is enabled, with an
+  optional separate `aks` target. Discovery's `has_kubernetes` describes configured
+  capability, not readiness.
 
 ## Development
 
@@ -326,3 +337,8 @@ make security
 
 Tests use injected credentials and local/fake API transports. They do not require
 Azure CLI, kubectl, or access to a live Azure subscription or Kubernetes cluster.
+
+The standalone SDK client in `scripts/live-mcp-client` supports optional `--config`
+and server flags after `--` for live stdio calls. See the
+[startup compatibility E2E report](docs/testing/startup-compat-live-2026-12-29.md)
+for the latest real AKS, Kubernetes and Gadget results, coverage limits and cleanup.

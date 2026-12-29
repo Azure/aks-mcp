@@ -101,6 +101,23 @@ func TestStartupComponentsNamespacesAndTimeout(t *testing.T) {
 	}
 }
 
+func TestAzureOnlyStartupDoesNotLoadLocalKubeconfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "invalid-kubeconfig")
+	if err := os.WriteFile(path, []byte("contexts: ["), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KUBECONFIG", path)
+	opts := startupOptions{components: "aks", resourceID: startupARMID, explicit: map[string]bool{"enabled-components": true}}
+	cfg, err := loadStartupSettings(opts)
+	if err != nil || len(cfg.Clusters) != 1 || cfg.Clusters["aks"].ResourceID != startupARMID {
+		t.Fatal("Azure-only startup depends on local kubeconfig", cfg, err)
+	}
+	opts.components = "kubernetes"
+	if _, err = loadStartupSettings(opts); err == nil {
+		t.Fatal("Kubernetes startup ignored malformed local kubeconfig")
+	}
+}
+
 func TestExplicitConfigurationIsNotWidenedByAmbientDefaults(t *testing.T) {
 	startupKubeconfig(t, "https://example.invalid", "ambient", nil)
 	t.Setenv("AZURE_AKS_RESOURCE_ID", startupARMID)

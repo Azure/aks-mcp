@@ -234,11 +234,13 @@ with the privileges of the Azure/Kubernetes identity that will apply them.
 
 ### Runtime AKS connections
 
-Startup has two distinct modes. Without `--config`, the server pins the current
-context from `KUBECONFIG` (or the default kubeconfig path) as the stable local alias
+Startup has two distinct modes. Without `--config`, enabling `kubernetes` or
+`gadget` pins the current context from `KUBECONFIG` (or the default kubeconfig path)
+as the stable local alias
 `default`, preserving its context namespace when permitted. An optional
 `--default-aks-resource-id` (or `AZURE_AKS_RESOURCE_ID`) adds the independent stable
-alias `aks`; it never assumes that target is the local cluster. No Azure calls,
+alias `aks`; it never assumes that target is the local cluster. If neither local
+component is enabled, the kubeconfig is not loaded. No Azure calls,
 login, CLI execution, or cloud inventory discovery occur during startup. The local
 target is cluster-scoped to preserve node reads, while access level still limits
 writes. `aks_targets` returns both aliases and their capabilities.

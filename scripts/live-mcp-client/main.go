@@ -32,16 +32,21 @@ func main() {
 
 func run() error {
 	binary := flag.String("server", "", "Server executable (required)")
-	config := flag.String("config", "", "Trusted server configuration (required)")
+	config := flag.String("config", "", "Optional trusted server configuration; server flags may follow --")
 	level := flag.String("access-level", "admin", "Server access ceiling")
 	flag.Parse()
-	if *binary == "" || *config == "" {
-		return fmt.Errorf("--server and --config are required")
+	if *binary == "" {
+		return fmt.Errorf("--server is required")
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	// #nosec G204 -- Standalone test client: the local operator selects the server before reading MCP input; no shell or tool-supplied command is used.
-	proc := exec.Command(*binary, "--config", *config, "--access-level", *level)
+	serverArgs := []string{"--access-level", *level}
+	if *config != "" {
+		serverArgs = append(serverArgs, "--config", *config)
+	}
+	serverArgs = append(serverArgs, flag.Args()...)
+	// #nosec G204 -- Standalone test client: the local operator selects the server and startup flags before reading MCP input; no shell or tool-supplied command is used.
+	proc := exec.Command(*binary, serverArgs...)
 	proc.Stderr = os.Stderr
 	client := mcp.NewClient(&mcp.Implementation{Name: "aks-mcp-live-test", Version: "1"}, nil)
 	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: proc}, nil)

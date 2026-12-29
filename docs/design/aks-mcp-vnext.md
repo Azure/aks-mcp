@@ -6,8 +6,9 @@
 > descriptions remain applicable only through the current tool/action mapping.
 
 Status: historical baseline (superseded). The current release is local, single-user,
-stdio-only and supports readonly, readwrite, and admin access. Tool and configuration
-compatibility is intentionally broken; protocol compatibility is retained.
+stdio-only and supports readonly, readwrite, and admin access. See the
+[README migration guide](../../README.md#migrating-from-the-command-based-release)
+for retained startup flags and breaking tool-contract changes.
 
 ## Goals and architecture
 
@@ -35,7 +36,8 @@ Helm/Cilium/Hubble wrappers are absent. They cannot be enabled by a legacy flag.
 
 Configured targets are immutable aliases declared in trusted JSON passed with
 `--config`; see [the configuration example](../../examples/diagnostics.json).
-Without `--config`, the current local kubeconfig context is pinned as `default`,
+Without `--config`, enabling `kubernetes` or `gadget` pins the current local
+kubeconfig context as `default`,
 and an optional ARM resource flag creates a separate `aks` alias. No Azure calls,
 login, CLI execution, or inventory discovery occur during startup. This zero-config
 startup path and its namespace policy supersede the assumptions in this document.
@@ -249,7 +251,9 @@ is ignored for compatibility. Creation/image profiles and target configuration r
 required where lifecycle operations need them; arbitrary commands, manifests,
 Helm/Cilium/Hubble, and dynamic targets remain unavailable.
 Retain domain validation, replacing command-language validation with input and scope
-checks. `--access-level readonly` remains a compatibility value; other levels fail.
+checks. All three access levels remain: `readonly` is the default, `readwrite`
+enables fixed modifications, and `admin` enables reviewed lifecycle actions.
+None restores arbitrary commands.
 Update built-in prompts to use aliases and reviewed tools, never CLI fallbacks.
 
 Acceptance includes exact tool counts/schemas; unknown-field rejection; provider-level
