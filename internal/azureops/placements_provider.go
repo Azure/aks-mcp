@@ -5,11 +5,11 @@ import (
 
 	"github.com/Azure/aks-mcp/internal/core"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/validate/content"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/dynamic"
 )
 
@@ -59,7 +59,7 @@ func (p *ARMProvider) ListPlacements(ctx context.Context, i PlacementPageInput, 
 		return out, core.Invalid("too many labels")
 	}
 	for _, pair := range i.Labels {
-		if len(validation.IsQualifiedName(pair.Key)) > 0 || len(validation.IsValidLabelValue(pair.Value)) > 0 {
+		if len(content.IsLabelKey(pair.Key)) > 0 || len(content.IsLabelValue(pair.Value)) > 0 {
 			return out, core.Invalid("invalid label match")
 		}
 		if _, ok := selector[pair.Key]; ok {
