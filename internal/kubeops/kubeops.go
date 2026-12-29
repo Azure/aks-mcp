@@ -16,6 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/validate/content"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
@@ -260,7 +261,7 @@ func selector(ls []core.LabelMatch) (string, error) {
 	}
 	m := labels.Set{}
 	for _, p := range ls {
-		if len(validation.IsQualifiedName(p.Key)) != 0 || len(validation.IsValidLabelValue(p.Value)) != 0 {
+		if len(content.IsLabelKey(p.Key)) != 0 || len(content.IsLabelValue(p.Value)) != 0 {
 			return "", core.Invalid("invalid label match")
 		}
 		if _, ok := m[p.Key]; ok {

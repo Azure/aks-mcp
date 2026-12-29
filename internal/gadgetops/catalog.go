@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Azure/aks-mcp/internal/core"
+	"k8s.io/apimachinery/pkg/api/validate/content"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
@@ -174,7 +175,7 @@ func captureSelector(in []core.LabelMatch) (string, error) {
 	}
 	values := labels.Set{}
 	for _, label := range in {
-		if len(validation.IsQualifiedName(label.Key)) != 0 || len(validation.IsValidLabelValue(label.Value)) != 0 {
+		if len(content.IsLabelKey(label.Key)) != 0 || len(content.IsLabelValue(label.Value)) != 0 {
 			return "", core.Invalid("invalid label match")
 		}
 		if _, exists := values[label.Key]; exists {

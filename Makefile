@@ -9,7 +9,7 @@ SHELLFLAGS := -eo pipefail -c
 BINARY_NAME = aks-mcp
 MAIN_PATH = ./cmd/aks-mcp
 GOSEC_VERSION = v2.31.0
-GOVULNCHECK_VERSION = v1.8.0
+GOVULNCHECK_VERSION = v1.11.0
 GOLANGCI_LINT_VERSION = v2.16.0
 
 # Version information
