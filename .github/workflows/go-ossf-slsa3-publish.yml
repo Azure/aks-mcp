@@ -1,68 +1,190 @@
-# This workflow uses actions that are not certified by GitHub.
-# They are provided by a third-party and are governed by
-# separate terms of service, privacy policy, and support
-# documentation.
+# Keep the existing workflow path so manual dispatch and run history remain available.
+# GitHub artifact attestations replace the legacy SLSA Go builder, whose nested
+# tag-based actions cannot run under the repository's full-SHA policy.
+name: Release binaries
 
-# This workflow lets you compile your Go project using a SLSA3 compliant builder.
-# This workflow will generate a so-called "provenance" file describing the steps
-# that were performed to generate the final binary.
-# The project is an initiative of the OpenSSF (openssf.org) and is developed at
-# https://github.com/slsa-framework/slsa-github-generator.
-# The provenance file can be verified using https://github.com/slsa-framework/slsa-verifier.
-# For more information about SLSA and how it improves the supply-chain, visit slsa.dev.
-
-name: SLSA releaser
 on:
-  workflow_dispatch:
   push:
     tags:
-      - "v*"
+      - 'v*'
+  pull_request:
+    paths:
+      - '.github/workflows/go-ossf-slsa3-publish.yml'
+      - 'Makefile'
+      - 'go.mod'
+      - 'go.sum'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Upload assets to the selected version tag (tag refs only)'
+        type: boolean
+        default: false
 
-permissions: read-all
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  # Generate ldflags dynamically.
-  # Optional: only needed for ldflags.
-  args:
+  metadata:
     runs-on: ubuntu-latest
     outputs:
-      commit-date: ${{ steps.ldflags.outputs.commit-date }}
-      commit: ${{ steps.ldflags.outputs.commit }}
-      version: ${{ steps.ldflags.outputs.version }}
-      tree-state: ${{ steps.ldflags.outputs.tree-state }}
+      version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
+      commit-date: ${{ steps.version.outputs.commit-date }}
     steps:
-      - id: checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-      - id: ldflags
+          persist-credentials: false
+      - id: version
+        name: Validate source and release ref
+        env:
+          PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
+        shell: bash
         run: |
-          echo "commit-date=$(git log --date=iso8601-strict -1 --pretty=%ct)" >> "$GITHUB_OUTPUT"
-          echo "commit=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-          echo "version=$(git describe --tags --always --dirty | cut -c2-)" >> "$GITHUB_OUTPUT"
-          echo "tree-state=$(if git diff --quiet; then echo "clean"; else echo "dirty"; fi)" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          test "$commit" = "$GITHUB_SHA"
+          if [[ "$PUBLISH" == true || "$GITHUB_REF_TYPE" == tag ]]; then
+            if [[ "$GITHUB_REF_TYPE" != tag || ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo 'Publishing requires a version tag such as v0.0.24.' >&2
+              exit 1
+            fi
+            version=${GITHUB_REF_NAME#v}
+          else
+            version="dev-${commit:0:12}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "commit-date=$(git show -s --format=%ct HEAD)" >> "$GITHUB_OUTPUT"
+
   build:
-    permissions:
-      id-token: write # To sign.
-      contents: write # To upload release assets.
-      actions: read   # To read workflow path.
+    needs: metadata
+    runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        os:
-          - linux
-          - windows
-          - darwin
-        arch:
-          - amd64
-          - arm64
-    needs: args
-    # SLSA requires a full version tag to verify the trusted builder; SHA refs fail.
-    # https://github.com/slsa-framework/slsa-github-generator/blob/v2.1.0/internal/builders/go/README.md#referencing-the-slsa-builder
-    uses: slsa-framework/slsa-github-generator/.github/workflows/builder_go_slsa3.yml@v2.1.0
-    with:
-      go-version: '1.27.5'
-      private-repository: true
-      config-file: .slsa-goreleaser/${{matrix.os}}-${{matrix.arch}}.yml
-      evaluated-envs: "COMMIT_DATE:${{needs.args.outputs.commit-date}}, COMMIT:${{needs.args.outputs.commit}}, VERSION:${{needs.args.outputs.version}}, TREE_STATE:${{needs.args.outputs.tree-state}}"
-      # =============================================================================================================
-      #     Optional: For more options, see https://github.com/slsa-framework/slsa-github-generator#golang-projects
-      # =============================================================================================================
+        os: [linux, darwin, windows]
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: Build release binary
+        env:
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: '0'
+          VERSION: ${{ needs.metadata.outputs.version }}
+          SOURCE_COMMIT: ${{ needs.metadata.outputs.commit }}
+          COMMIT_DATE: ${{ needs.metadata.outputs.commit-date }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          binary="aks-mcp-$GOOS-$GOARCH"
+          if [[ "$GOOS" == windows ]]; then
+            binary="$binary.exe"
+          fi
+          mkdir -p dist
+          make build BINARY_NAME="dist/$binary" VERSION="$VERSION" \
+            GIT_COMMIT="$SOURCE_COMMIT" GIT_TREE_STATE=clean BUILD_DATE="$COMMIT_DATE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-binary-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  attest:
+    # Pull requests exercise all builds without obtaining signing credentials.
+    if: github.event_name != 'pull_request'
+    needs: [metadata, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-binary-*
+          merge-multiple: true
+          path: dist
+      - name: Check release inventory and calculate checksums
+        working-directory: dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          binaries=(aks-mcp-{linux,darwin}-{amd64,arm64} aks-mcp-windows-{amd64,arm64}.exe)
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 6
+          for binary in "${binaries[@]}"; do
+            test -s "$binary"
+          done
+          sha256sum "${binaries[@]}" > SHA256SUMS
+      - id: attest
+        name: Attest release binaries
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+          create-storage-record: false
+      - name: Verify signed provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
+          SOURCE_COMMIT: ${{ needs.metadata.outputs.commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp "$BUNDLE_PATH" dist/attestation.json
+          for binary in dist/aks-mcp-*; do
+            gh attestation verify "$binary" --bundle dist/attestation.json \
+              --repo "$GITHUB_REPOSITORY" --source-digest "$SOURCE_COMMIT" \
+              --source-ref "$GITHUB_REF" --deny-self-hosted-runners \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/go-ossf-slsa3-publish.yml"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    needs: [metadata, attest]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: dist
+      - name: Publish verified release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          SOURCE_COMMIT: ${{ needs.metadata.outputs.commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          current_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)
+          test "$current_commit" = "$SOURCE_COMMIT"
+          (cd dist && sha256sum --check SHA256SUMS)
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets > release.json; then
+            if [[ "$(jq '.assets | length' release.json)" -ne 0 ]]; then
+              echo 'Release assets already exist; refusing to overwrite them.' >&2
+              exit 1
+            fi
+            gh release upload "$RELEASE_TAG" dist/* --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$RELEASE_TAG" dist/* --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --title "$RELEASE_TAG" --generate-notes
+          fi
