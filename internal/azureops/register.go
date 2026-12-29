@@ -53,6 +53,24 @@ func cachedPage[T any](ctx context.Context, rt *core.Runtime, p Pagination, bind
 	return result, nil
 }
 
+// Empty discovery is a successful inventory read, with guidance for the next
+// step. A filtered result must not imply that no targets are configured.
+func configuredTargetsPage[T any](ctx context.Context, rt *core.Runtime, in SubscriptionInput, kind string, fetch func() (Page[T], error)) (core.Result[Page[T]], error) {
+	result, err := cachedPage(ctx, rt, in.Pagination, in, fetch)
+	if err != nil || in.Cursor != "" || len(result.Data.Items) != 0 || result.Partial {
+		return result, err
+	}
+	warning := core.Warning{Code: "no_targets_configured", Message: "No cluster targets are registered. An operator must configure targets with --config, or launch without --config using a current kubeconfig context with kubernetes/gadget enabled or --default-aks-resource-id (AZURE_AKS_RESOURCE_ID). Discovery does not scan Azure subscriptions or all kubeconfig contexts."}
+	if kind == "fleet" {
+		warning.Message = "No Fleet targets are registered. An operator must configure fleets with --config. Discovery does not scan Azure subscriptions."
+	}
+	if in.Subscription != "" {
+		warning = core.Warning{Code: "no_matching_targets", Message: "No targets match the subscription filter. Call aks_targets with the same kind and without subscription to list all configured targets."}
+	}
+	result.Warnings = append(result.Warnings, warning)
+	return result, nil
+}
+
 // Register installs all Azure/Fleet read-only tools using the official MCP SDK.
 func Register(s *mcp.Server, rt *core.Runtime, credential azcore.TokenCredential) error {
 	if rt == nil {
@@ -84,7 +102,7 @@ func RegisterWithProvider(s *mcp.Server, rt *core.Runtime, p Provider) error {
 		if e := i.Validate(); e != nil {
 			return core.Result[Page[TargetSummary]]{}, e
 		}
-		return cachedPage(ctx, rt, i.Pagination, i, func() (Page[TargetSummary], error) {
+		return configuredTargetsPage(ctx, rt, i, "cluster", func() (Page[TargetSummary], error) {
 			page, e := p.ListConfiguredTargets(ctx, i, i.Pagination)
 			for j := range page.Items {
 				page.Items[j].EffectiveAccessLevel = rt.EffectiveAccessLevel(page.Items[j].Alias, false)
@@ -147,7 +165,7 @@ func RegisterWithProvider(s *mcp.Server, rt *core.Runtime, p Provider) error {
 		if e := i.Validate(); e != nil {
 			return core.Result[Page[FleetSummary]]{}, e
 		}
-		return cachedPage(ctx, rt, i.Pagination, i, func() (Page[FleetSummary], error) {
+		return configuredTargetsPage(ctx, rt, i, "fleet", func() (Page[FleetSummary], error) {
 			page, e := p.ListFleets(ctx, i, i.Pagination)
 			for j := range page.Items {
 				page.Items[j].EffectiveAccessLevel = rt.EffectiveAccessLevel(page.Items[j].Alias, true)

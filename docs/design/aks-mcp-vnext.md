@@ -131,7 +131,9 @@ target alias, duration and outcome, never query/log/request/response bodies or t
 Network types: `all`, `vnet`, `subnet`, `nsg`, `route_table`, `load_balancer`,
 `private_endpoint`. IDs are derived from the target cluster, not supplied by the caller.
 The compute tool never runs commands. Target listing exposes available application
-aliases but not kubeconfig, filesystem paths, or credentials.
+aliases and local `kube_context` names, but not kubeconfig contents, filesystem paths,
+or credentials. Callers use the returned target `alias` as `cluster`; context names
+and ARM IDs identify targets for selection but are not tool selectors.
 
 ### Kubernetes (default, five tools)
 

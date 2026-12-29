@@ -45,6 +45,7 @@ type TargetSummary struct {
 	HasAzure             bool                  `json:"has_azure"`
 	HasKubernetes        bool                  `json:"has_kubernetes"`
 	ConnectionMode       string                `json:"connection_mode"`
+	KubeContext          string                `json:"kube_context,omitempty"`
 	EffectiveAccessLevel string                `json:"effective_access_level"`
 }
 type ClusterSummary struct {

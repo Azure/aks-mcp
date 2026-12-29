@@ -125,7 +125,7 @@ func (p *ARMProvider) ListConfiguredTargets(_ context.Context, i SubscriptionInp
 		var ok bool
 		subscription, ok = p.subscriptions[i.Subscription]
 		if !ok {
-			return Page[TargetSummary]{}, core.Error("target_not_configured", "unknown subscription alias")
+			return Page[TargetSummary]{}, core.Error("target_not_configured", "unknown subscription alias; call aks_targets without subscription to list all configured targets")
 		}
 	}
 	out := Page[TargetSummary]{Items: []TargetSummary{}}
@@ -135,7 +135,7 @@ func (p *ARMProvider) ListConfiguredTargets(_ context.Context, i SubscriptionInp
 				continue
 			}
 		}
-		out.Items = append(out.Items, TargetSummary{GadgetEnabled: t.Gadget != nil, AllowNodeObservation: t.Gadget != nil && t.Gadget.AllowNodeObservation, Alias: a, ResourceID: t.ResourceID, SubscriptionID: t.SubscriptionID, Name: t.Name, HasAzure: t.ResourceID != "", HasKubernetes: t.KubernetesMode() != "disabled", ConnectionMode: t.KubernetesMode(), Namespaces: slices.Clone(t.Namespaces), NamespacePatterns: slices.Clone(t.NamespacePatterns), AllowAllNamespaces: t.AllowAllNamespaces, DefaultNamespace: t.DefaultNamespace, AllowClusterScoped: t.AllowClusterScoped, Applications: slices.Clone(p.applications[a])})
+		out.Items = append(out.Items, TargetSummary{GadgetEnabled: t.Gadget != nil, AllowNodeObservation: t.Gadget != nil && t.Gadget.AllowNodeObservation, Alias: a, ResourceID: t.ResourceID, SubscriptionID: t.SubscriptionID, Name: t.Name, HasAzure: t.ResourceID != "", HasKubernetes: t.KubernetesMode() != "disabled", ConnectionMode: t.KubernetesMode(), KubeContext: t.KubeContext, Namespaces: slices.Clone(t.Namespaces), NamespacePatterns: slices.Clone(t.NamespacePatterns), AllowAllNamespaces: t.AllowAllNamespaces, DefaultNamespace: t.DefaultNamespace, AllowClusterScoped: t.AllowClusterScoped, Applications: slices.Clone(p.applications[a])})
 	}
 	sort.Slice(out.Items, func(i, j int) bool { return out.Items[i].Alias < out.Items[j].Alias })
 	return out, nil
@@ -296,7 +296,7 @@ func (p *ARMProvider) ListFleets(_ context.Context, i SubscriptionInput, pg Pagi
 	out := Page[FleetSummary]{Items: []FleetSummary{}}
 	if i.Subscription != "" {
 		if _, ok := p.subscriptions[i.Subscription]; !ok {
-			return out, core.Error("target_not_configured", "unknown subscription alias")
+			return out, core.Error("target_not_configured", "unknown subscription alias; call aks_targets with kind=fleet and without subscription to list all configured Fleets")
 		}
 	}
 	for alias, t := range p.fleets {

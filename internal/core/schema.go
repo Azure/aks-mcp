@@ -9,6 +9,20 @@ import (
 // Contract enums are enforced by the protocol and independently checked by
 // domain handlers. A caller cannot turn a resource kind into an API path.
 func operationSchema(s *jsonschema.Schema, name string) {
+	// Describe how callers obtain selectors without embedding deployment-specific
+	// aliases in every tool. Group compaction shares repeated descriptions.
+	for field, description := range map[string]string{
+		"cluster":       "Target alias: aks_targets({}).",
+		"fleet":         "Fleet alias: aks_targets({\"kind\":\"fleet\"}).",
+		"profile":       "Target profiles[].alias from aks_targets; match kind.",
+		"image_profile": "This cluster's profiles[].alias with kind=image from aks_targets.",
+		"application":   "Alias from this cluster's applications in aks_targets.",
+		"subscription":  "Configured subscription alias. Omit for all targets.",
+	} {
+		if p := s.Properties[field]; p != nil {
+			p.Description = description
+		}
+	}
 	enums := map[string][]string{
 		"status":        {"preparing", "dispatched", "running", "succeeded", "failed", "unknown"},
 		"gadget_name":   {"observe_dns", "observe_tcp", "observe_file_open", "observe_process_execution", "observe_signal", "observe_system_calls", "top_file", "top_tcp", "top_blockio", "profile_blockio", "tcpdump"},

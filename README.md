@@ -204,6 +204,55 @@ are single-operation tools. Use `--enabled-components` to select a smaller catal
 `inspektor_gadget_observability` restores fixed Gadget actions with bounded capture
 sessions; see [Gadget setup and action parameters](docs/inspektor-gadget-usage.md).
 
+### Discover a target, then call a tool
+
+The `cluster` parameter is a registered **alias**, not an Azure cluster name,
+ARM resource ID, kubeconfig context, or connection configuration. When an agent
+does not know the alias, it should follow this sequence:
+
+1. Call `aks_targets({})`. Read `data.items`; follow `data.next_cursor` using
+   `cursor` and the same filters until the intended target is found or the list ends.
+   Omit `subscription` initially; it is an optional configured subscription alias,
+   not a subscription ID.
+2. Identify the intended target by `resource_id`/`name` for Azure or `kube_context`
+   for a local connection. Use its exact `alias` for subsequent `cluster` arguments.
+   Check `has_azure`, `has_kubernetes`, namespace scope and `effective_access_level`,
+   and use only tools advertised by the server. These fields do not verify live RBAC
+   or resource existence.
+3. Call the chosen tool. For example, if discovery returns `alias: "default"`,
+   `kube_context: "my-local-context"`, `has_kubernetes: true` and permits namespace
+   `team`, a pod query is:
+
+   ```json
+   {"action":"resources_list","cluster":"default","kind":"pod","namespaces":["team"]}
+   ```
+
+   Pass this object to `k8s_inspect`; use `default`, not `my-local-context`.
+
+For Fleet operations, call `aks_targets({"kind":"fleet"})` and pass the returned
+`alias` as `fleet`. For creation or image changes, select a matching
+`profiles[].alias` and `kind` from the chosen target; application telemetry uses
+that cluster's `applications` aliases. Known aliases may be reused directly;
+discovery is guidance, not a mandatory per-call handshake.
+
+Without `--config`, the only possible targets are local `default` and ARM `aks`.
+They may refer to different clusters, and neither alias implies the other exists.
+Discovery returns only the context name, never kubeconfig contents, file paths or
+credentials. It does not enumerate all kubeconfig contexts or Azure subscriptions.
+If the target is missing after pagination, the agent must report the missing startup
+configuration instead of guessing a name or choosing another cluster. An empty
+list means no targets were registered (or none match the filter), not that Azure
+contains no clusters. Remove a subscription filter before concluding that no targets
+are configured. An operator can set the local context or ARM flag/environment before
+no-config startup, or supply `--config` for explicit targets and approved profiles.
+Creation also requires a predeclared target and profile; it does not register a new
+alias dynamically. After creating that target, the same alias supports Kubernetes
+operations through the `aks` connection mode without a restart.
+
+For a complete example using both startup modes, see
+[debugging a cluster](docs/debugging-a-cluster.md): discovery, Deployment and pod
+inspection, events/logs, optional Azure diagnostics, and missing-target handling.
+
 ### Troubleshooting the first call
 
 `target_not_configured` means the alias is absent from the startup targets. Verify the
@@ -264,6 +313,12 @@ No JSON configuration is required for this local startup. Use `--config` for
 explicit multiple targets, approved creation/image profiles, or additional policies.
 An empty configuration advertises tools but has no callable targets. Old command
 arguments and tool names are not translated automatically.
+
+Target selection also changes: later tool calls accept registered aliases, not
+arbitrary cluster names or ARM IDs. No-config startup registers only the eligible
+local `default` and supplied ARM `aks` targets; discovery does not scan a subscription.
+Switching current-context after startup does not redirect the running server.
+Use explicit configuration to register multiple targets before startup.
 
 This example preserves the launch syntax; available operations follow the new
 fixed action catalog. `az_cli` has no one-to-one replacement: choose the bounded

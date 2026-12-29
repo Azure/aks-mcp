@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Azure/aks-mcp/internal/azureops"
 	"github.com/Azure/aks-mcp/internal/core"
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -288,10 +289,20 @@ func TestLegacyLaunchWorksOverStdioWithoutAzure(t *testing.T) {
 				t.Fatal(result, err)
 			}
 			wire, _ := json.Marshal(result.StructuredContent)
-			if !strings.Contains(string(wire), `"alias":"default"`) || !strings.Contains(string(wire), `"allow_all_namespaces":true`) || !strings.Contains(string(wire), `"has_azure":false`) {
-				t.Fatalf("default target not discoverable: %s", wire)
+			var targets core.Result[azureops.Page[azureops.TargetSummary]]
+			if err = json.Unmarshal(wire, &targets); err != nil || len(targets.Data.Items) != 1 {
+				t.Fatalf("default target not discoverable: %s (%v)", wire, err)
 			}
-			result, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: "k8s_inspect", Arguments: map[string]any{"action": "resource_get", "cluster": "default", "kind": "pod", "name": "p", "namespace": "another"}})
+			target := targets.Data.Items[0]
+			if target.Alias != "default" || target.KubeContext != "local" || !target.AllowAllNamespaces || target.HasAzure || len(targets.Warnings) != 0 {
+				t.Fatalf("local target identity or scope is incorrect: %s", wire)
+			}
+			// A context identifies the target for the user, but is not its tool alias.
+			result, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: "k8s_inspect", Arguments: map[string]any{"action": "resource_get", "cluster": target.KubeContext, "kind": "pod", "name": "p", "namespace": "another"}})
+			if err != nil || !result.IsError {
+				t.Fatal("context name accepted as an alias", result, err)
+			}
+			result, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: "k8s_inspect", Arguments: map[string]any{"action": "resource_get", "cluster": target.Alias, "kind": "pod", "name": "p", "namespace": "another"}})
 			if err != nil || result.IsError {
 				t.Fatal("local Kubernetes required Azure or default-only namespace", result, err)
 			}

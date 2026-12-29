@@ -243,7 +243,14 @@ alias `aks`; it never assumes that target is the local cluster. If neither local
 component is enabled, the kubeconfig is not loaded. No Azure calls,
 login, CLI execution, or cloud inventory discovery occur during startup. The local
 target is cluster-scoped to preserve node reads, while access level still limits
-writes. `aks_targets` returns both aliases and their capabilities.
+writes. `aks_targets` returns whichever of these aliases were registered and their
+capabilities. Local targets include `kube_context` to identify the pinned context;
+connection files and credentials are never returned. Callers pass the exact returned
+`alias` as `cluster`, not the context name, ARM ID or Azure resource name. Discovery
+does not add targets or check whether a predeclared creation target already exists.
+An empty result includes setup guidance; an empty subscription-filtered result
+instead directs callers to list without the filter. Unknown aliases direct callers
+back to discovery. Known aliases can be reused without a discovery handshake.
 
 With `--config`, ambient contexts and ARM environment values do not create targets.
 Explicit local contexts still use the configured kubeconfig path or standard

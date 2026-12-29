@@ -12,7 +12,7 @@ import (
 
 var groupDescriptions = map[string]string{
 	"inspektor_gadget_observability": "Manage Inspektor Gadget and bounded eBPF captures on opted-in targets. catalog lists capture types; list_gadgets lists local sessions. Writes require request_id. Capture windows are limited to five minutes.",
-	"aks_targets":                    "List configured aliases, connection modes, permission ceilings, scopes and profiles.",
+	"aks_targets":                    "Discover startup targets and profiles: {} for clusters, kind=fleet for Fleets. Pass data.items[].alias as cluster/fleet. Follow data.next_cursor; omit subscription to see all targets. If still absent, operator setup is required. No cloud scan.",
 	"aks_inspect":                    "Inspect AKS cluster, node pool, network, compute or operation history/status.",
 	"k8s_inspect":                    "Read scoped Kubernetes resources, events, metrics or operation history/status.",
 	"k8s_logs":                       "Read bounded pod container logs in a permitted namespace.",

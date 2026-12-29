@@ -50,7 +50,7 @@ func (r *Runtime) Enabled(toolset string) bool {
 func (r *Runtime) Target(alias string) (ClusterTarget, error) {
 	t, ok := r.settings.Clusters[alias]
 	if !ok {
-		return t, Error("target_not_configured", "unknown cluster alias")
+		return t, Error("target_not_configured", "unknown cluster alias; call aks_targets({}) and use a returned alias as cluster. If the intended target is absent, operator startup configuration is required")
 	}
 	t.Namespaces = slices.Clone(t.Namespaces)
 	t.NamespacePatterns = slices.Clone(t.NamespacePatterns)
@@ -70,14 +70,14 @@ func (r *Runtime) AzureTarget(alias string) (ClusterTarget, error) {
 func (r *Runtime) Fleet(alias string) (FleetTarget, error) {
 	t, ok := r.settings.Fleets[alias]
 	if !ok {
-		return t, Error("target_not_configured", "unknown fleet alias")
+		return t, Error("target_not_configured", "unknown fleet alias; call aks_targets with kind=fleet and use a returned alias as fleet. If the intended target is absent, operator startup configuration is required")
 	}
 	return t, nil
 }
 func (r *Runtime) Application(cluster, alias string) (ApplicationTarget, error) {
 	t, ok := r.settings.Applications[alias]
 	if !ok {
-		return t, Error("target_not_configured", "unknown application alias")
+		return t, Error("target_not_configured", "unknown application alias; use an alias from the selected cluster's applications in aks_targets")
 	}
 	if t.Cluster != cluster {
 		return t, Error("scope_denied", "application is not bound to the selected cluster")
